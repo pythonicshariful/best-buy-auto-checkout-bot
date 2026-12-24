@@ -463,6 +463,131 @@ document.getElementById("kill").addEventListener("click", async () => {
   refresh();
 });
 
+// Guest checkout test card: one click, dry-run locked ON (no live
+// toggle exists here on purpose). Uses harmless test details; the
+// bot stops before Place order and never types the card.
+let guestTestRunning = false;
+document.getElementById("guest-test-form")
+  .addEventListener("submit", async ev => {
+    ev.preventDefault();
+    if (guestTestRunning) return;
+    const product = document.getElementById("guest-test-product")
+      .value.trim();
+    const fulfillment =
+      document.getElementById("guest-test-fulfillment").value;
+    const btn = document.getElementById("guest-test-btn");
+    const logEl = document.getElementById("guest-test-log");
+    const lines = [];
+    const showLog = () => {
+      logEl.hidden = false;
+      logEl.textContent = lines.join("\n");
+      logEl.scrollTop = logEl.scrollHeight;
+    };
+    const body = {
+      quantity: 1,
+      fulfillment,
+      checkout_mode: "guest",
+      dry_run: true,
+      max_price: 30,
+      guest: {
+        email: "test@example.com",
+        first_name: "Test",
+        last_name: "Buyer",
+        phone: "2125550100",
+        address_line1: "123 Main Street",
+        city: "Buffalo",
+        state: "NY",
+        zip: "14201",
+        card_number: "4242424242424242",
+        card_expiry: "12/30",
+        card_cvv: "123",
+      },
+    };
+    if (/^https?:\/\//i.test(product)) {
+      body.product_url = product;
+    } else if (/^\d+$/.test(product)) {
+      body.sku = product;
+    } else {
+      setMsg("guest-test-msg",
+             "Product link ba SKU number dao (e.g. 1498843).", false);
+      return;
+    }
+    if (fulfillment === "pickup") body.pickup_zip = "14201";
+
+    guestTestRunning = true;
+    btn.disabled = true;
+    btn.textContent = "Test cholche… (running)";
+    lines.length = 0;
+    lines.push("Guest dry-run test shuru hocche…");
+    lines.push("Chrome-e window khulte pare, bondho koro na.");
+    showLog();
+    setMsg("guest-test-msg", "Test cholche, opekkha koro…");
+    try {
+      const created = await postJSON("/api/checkout", body);
+      const taskId = created.task_id;
+      if (!taskId) throw new Error("task toiri hoyni / no task id");
+      (created.warnings || []).forEach(w => lines.push("warning: " + w));
+      lines.push(`Task #${taskId} toiri hoyeche, log asche…`);
+      showLog();
+      const seen = new Set();
+      const deadline = Date.now() + 5 * 60 * 1000;
+      let status = null;
+      while (Date.now() < deadline) {
+        status = await getJSON(`/api/checkout/${taskId}`);
+        for (const e of status.events || []) {
+          if (seen.has(e.id)) continue;
+          seen.add(e.id);
+          if (e.message) lines.push(`[${e.state || ""}] ${e.message}`);
+        }
+        showLog();
+        const state = (status.task || {}).state || "";
+        if (["SUCCESS", "FAILED", "NEEDS_MANUAL", "CANCELLED"]
+            .includes(state)) break;
+        await new Promise(r => setTimeout(r, 2000));
+      }
+      const state = ((status || {}).task || {}).state || "UNKNOWN";
+      const messages = ((status || {}).events || [])
+        .map(e => e.message || "").join(" ");
+      const order = (status || {}).order;
+      let pass = false;
+      let verdict;
+      if (order) {
+        verdict = "BLOCKED — order record toiri hoyeche, dashboard " +
+                  "ekhoni check koro. Dry-run-e order howar kotha na.";
+      } else if (state === "CANCELLED" &&
+                 messages.includes("dry-run complete")) {
+        pass = true;
+        verdict = "PASS — Test sofol! Bot checkout porjonto giye " +
+                  "Place order-er age theme geche. Kono order hoyni, " +
+                  "taka katbe na. (orders=0)";
+      } else if (state === "NEEDS_MANUAL") {
+        verdict = "BLOCKED — Bot ek jaygay atke geche (captcha ba " +
+                  "field khuje payni). Uporer log-er screenshot pathao.";
+      } else if (state === "FAILED") {
+        verdict = "BLOCKED — Test fail koreche. Uporer log-er " +
+                  "screenshot pathao, fix kore dibo.";
+      } else {
+        verdict = `BLOCKED — Test ${state} obosthay theme geche / ` +
+                  "somoy sesh. Log-er screenshot pathao.";
+      }
+      lines.push("");
+      lines.push(verdict);
+      showLog();
+      setMsg("guest-test-msg", verdict, pass);
+      await refresh();
+    } catch (err) {
+      lines.push("Error: " + err.message);
+      showLog();
+      setMsg("guest-test-msg",
+             "BLOCKED — " + err.message +
+             " (log-er screenshot pathao)", false);
+    } finally {
+      guestTestRunning = false;
+      btn.disabled = false;
+      btn.textContent = "Run guest dry-run test";
+    }
+  });
+
 refresh();
 setInterval(() => { refresh(); refreshBatchStatus(); }, 3000);
 

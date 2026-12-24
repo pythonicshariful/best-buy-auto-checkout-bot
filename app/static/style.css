@@ -32,6 +32,12 @@ button[data-edit-account], button.edit { background:var(--blue); color:#fff; }
 button.test-login { background:transparent; color:#60A5FA;
   border-color:var(--blue); white-space:nowrap; }
 button.run-task { background:var(--accent); color:#fff; white-space:nowrap; }
+.guest-test { border-color:var(--accent); }
+button.guest-test-btn { background:var(--accent); color:#fff; width:auto;
+  min-height:52px; padding:12px 26px; font-size:17px; margin-top:0;
+  white-space:nowrap; }
+#guest-test-log { max-height:320px; overflow-y:auto; white-space:pre-wrap;
+  word-break:break-word; }
 button.launch, button[data-launch-profile] { background:var(--amber);
   color:#fff; }
 .cards { display:grid; gap:14px; margin:20px 0;

@@ -20,6 +20,33 @@
     accounts with passwords or proxies with passwords.
   </p>
 
+  <section class="panel guest-test">
+    <h2>Guest checkout test (easy)</h2>
+    <p class="hint">
+      Ek click-e test: bot product &rarr; cart &rarr; checkout &rarr;
+      guest form porjonto jabe, kintu <strong>Place order click korbe
+      na</strong> — kono order hobe na, taka katbe na. (Dry-run test:
+      walks checkout, stops before Place order, no payment.)
+    </p>
+    <form id="guest-test-form" class="inline">
+      <label>Product link or SKU
+        <input name="product" id="guest-test-product" required
+               value="1498843"
+               placeholder="1498843 or https://www.bestbuy.com/...">
+      </label>
+      <label>Pickup or Delivery
+        <select name="fulfillment" id="guest-test-fulfillment">
+          <option value="pickup" selected>Pickup</option>
+          <option value="delivery">Delivery</option>
+        </select>
+      </label>
+      <button type="submit" class="guest-test-btn"
+              id="guest-test-btn">Run guest dry-run test</button>
+    </form>
+    <p class="msg" id="guest-test-msg"></p>
+    <pre id="guest-test-log" hidden></pre>
+  </section>
+
   <section class="cards" id="stats"></section>
 
   <section class="panel">

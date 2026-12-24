@@ -1,5 +1,23 @@
 # Best Buy Auto-Checkout Bot
 
+## Easiest way to test (Windows)
+
+**Double-click `TEST.bat`** in this folder. That is all.
+
+- First time, it installs everything by itself (a few minutes —
+  do not close any window).
+- Then it starts the bot server if needed and runs the guest
+  checkout dry-run test automatically.
+- **PASS** on screen = the bot walked product → cart → checkout →
+  guest form and stopped before Place order. No order is placed,
+  no payment is taken.
+- **BLOCKED** = send a screenshot of the whole TEST window.
+
+No terminal, no PowerShell, no commands to type. You can also
+open the dashboard (`http://127.0.0.1:8765/`) and click the big
+**Run guest dry-run test** button at the top — same test, with a
+Pickup/Delivery choice.
+
 Server-side auto-checkout for Best Buy. Your site sends a product
 link or SKU; the bot opens Best Buy in Chrome on your server, adds
 the item to cart, and completes checkout for **pickup or delivery**,
@@ -61,10 +79,17 @@ and watch task logs. Health: `GET /health`.
 
 ## Guest dry-run test (Windows)
 
-One command that proves the guest flow on your own PC without
-placing an order. The dashboard has no guest task form (guest is
-API-only), so this script calls the API for you with test details
-and `dry_run: true`.
+Proves the guest flow on your own PC without placing an order,
+using test details and `dry_run: true`.
+
+**Easy way (no terminal):** double-click **`TEST.bat`** in the
+bot folder. It sets up (first time only), starts the server if
+needed, runs the pickup guest dry-run, and shows PASS/BLOCKED.
+Or open the dashboard (`http://127.0.0.1:8765/`) and click
+**Run guest dry-run test** at the top — there you can also pick
+Delivery and change the product link/SKU.
+
+**Manual way (terminal):**
 
 1. Clone the repo and enter the folder:
 
