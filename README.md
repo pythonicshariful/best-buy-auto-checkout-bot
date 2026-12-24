@@ -16,14 +16,20 @@ as either:
 No stock monitoring: a checkout starts when your site calls the API.
 
 > **Status:** test build. The account flow (login/OTP, cart,
-> checkout, saved-card CVV) is proven on a real machine; guest
-> checkout entry + Contact-info step, pickup/shipping radio
-> names, the store drawer, and the signed-in pickup checkout
-> layout were captured live on 2026-12-24. Guest sections behind
-> Contact-info Continue (pickup person, shipping/billing address,
-> card fields) and the per-store select button were **not**
-> captured and remain unverified. A real place-order has not yet
-> been proven.
+> checkout, saved-card CVV) is proven on a real machine. Captured
+> live on 2026-12-24 (signed-out guest + signed-in inspection):
+> guest entry ('Continue as Guest', link or button depending on
+> render), Contact info, shipping-address exact labels (State is
+> a native-select combobox), shipping-details speed radios
+> (Standard/Express) and 'Switch to pickup', pickup details
+> ('Switch to shipping', 'In-Store' radio, Edit Pickup Person
+> dialog), payment 'Card number' field plus 'Expiration date'
+> and 'Security code' fields revealed after typing it, the
+> Billing address 'Add new' button, pickup/shipping radio
+> names, and the store drawer. Still **unverified**: billing
+> address input fields (behind 'Add new') and the per-store
+> select button.
+> A real place-order has not yet been proven.
 > Always test with `dry_run: true` first (it is the default).
 
 ## Install (server)
@@ -71,8 +77,17 @@ curl -X POST http://127.0.0.1:8765/api/checkout \
        "dry_run":true,"max_price":499.99}'
 ```
 
-Account + pickup: `"fulfillment":"pickup"` plus
-`"pickup_zip":"14201"` and optionally `"pickup_store":"Name"`.
+### Account checkout, pickup (dry-run)
+
+```bash
+curl -X POST http://127.0.0.1:8765/api/checkout \
+  -H 'Content-Type: application/json' -H 'X-Api-Token: YOUR_TOKEN' \
+  -d '{"sku":"1234567","quantity":1,"fulfillment":"pickup",
+       "pickup_zip":"14201","pickup_store":"Store Name",
+       "checkout_mode":"account","account_id":1,
+       "dry_run":true,"max_price":499.99}'
+```
+
 Without ZIP/store the store already selected on the page is used
 (the response warns about this).
 
@@ -90,8 +105,20 @@ curl -X POST http://127.0.0.1:8765/api/checkout \
          "card_expiry":"12/30","card_cvv":"..."}}'
 ```
 
-Guest + pickup: `"fulfillment":"pickup"` with `pickup_zip`
-(address fields still required as card billing address).
+### Guest checkout, pickup (dry-run)
+
+Same guest payload as above with `"fulfillment":"pickup"` and
+`"pickup_zip":"14201"` (address fields still required as card
+billing address). The pickup person defaults to the guest
+contact details; add `pickup_first_name`/`pickup_last_name`/
+`pickup_email`/`pickup_phone` inside `guest` when someone else
+picks up.
+
+Delivery speed: `"shipping_speed":"standard"` (default) or
+`"express"` — selects the matching radio on the Shipping
+details section; a requested express option that is not offered
+parks the task as `NEEDS_MANUAL` instead of silently shipping
+standard.
 
 ### Rules built in
 
@@ -103,6 +130,8 @@ Guest + pickup: `"fulfillment":"pickup"` with `pickup_zip`
 - Any step that cannot find its button/field (guest entry, pickup
   option/store, place order) parks the task as `NEEDS_MANUAL` with
   a clear log instead of guessing. Captcha/security pages too.
+  Checkout renders two `Place order` buttons (main + summary);
+  the bot clicks the first visible one.
 - `"start":false` creates the task without running it.
 
 ## Running costs
@@ -117,15 +146,20 @@ Guest + pickup: `"fulfillment":"pickup"` with `pickup_zip`
 ## Not yet live-proven
 
 - Real place-order → order confirmation (account or guest).
-- Guest sections behind Contact-info Continue (pickup person,
-  shipping/billing address, card number/expiry/CVV) on live
-  bestbuy.com: never captured, wording-based, fixture-tested,
-  fail closed as `NEEDS_MANUAL` if expected fields are absent.
-  Guest entry ('Continue as Guest' link) and Contact info
-  (Email address + Phone number, both required) ARE live-captured.
-  Raw id/class/data-* attributes were not capturable via the
-  browser view, so accessible-name (label/role) locators are used
-  instead, which Playwright supports natively.
+- Billing address input fields on live bestbuy.com: they render
+  only after clicking 'Add new' and were never captured;
+  wording-based, fixture-tested, and a live guest run parks as
+  `NEEDS_MANUAL` if they do not fill. There is no name-on-card
+  field and no same-as-shipping checkbox.
+  Live-captured 2026-12-24: guest entry ('Continue as Guest',
+  link or button), Contact info (Email address + Phone number,
+  both required), shipping-address labels, shipping speed
+  radios, 'Switch to pickup'/'Switch to shipping', pickup
+  person + Edit Pickup Person dialog, 'Card number' plus the
+  'Expiration date'/'Security code' fields revealed after
+  typing it, and the Billing address 'Add new' button. Raw id/class/data-* attributes were not capturable via
+  the browser view, so accessible-name (label/role) locators are
+  used instead, which Playwright supports natively.
 - Guest shipping can cost money (saw $5.49) where signed-in was
   free: the max-price guard always uses the live cart/checkout
   total, never an assumed-free-shipping total.

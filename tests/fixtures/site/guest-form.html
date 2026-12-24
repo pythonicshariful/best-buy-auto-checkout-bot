@@ -1,19 +1,46 @@
 <!doctype html><html><head><title>Checkout</title></head><body>
-<h1>Checkout</h1><p>Payment information</p>
+<h1>Checkout</h1>
 <label><input type="radio" name="fulfillment"> Store pickup</label>
 <label><input type="radio" name="fulfillment"> Shipping</label>
+<h2>1 Contact info</h2>
 <label>Email address <input type="email"></label>
+<label>Phone number <input type="tel"></label>
+<button>Continue</button>
+<h2>2 Shipping address</h2>
 <label>First name <input></label>
 <label>Last name <input></label>
-<label>Phone number <input type="tel"></label>
 <label>Street address <input></label>
+<label>Apartment, suite, unit, floor, etc. (optional) <input></label>
 <label>City <input></label>
-<label>State <input></label>
-<label>ZIP code <input></label>
+<label for="state">State</label> <select id="state"><option value="">Select</option><option value="NY">NY</option><option value="CA">CA</option></select>
+<label>ZIP Code <input></label>
+<label><input type="checkbox"> Text me updates about my order.</label>
+<button>Continue</button>
+<h2>3 Shipping details</h2>
+<label><input type="radio" name="speed" checked> Standard Shipping – $5.49</label>
+<label><input type="radio" name="speed"> Express Shipping – $19.99</label>
+<h2>Pickup details</h2>
+<h3>Pickup location</h3><p>Fixture Store</p>
+<label><input type="radio" name="pickup-type" checked> In-Store</label>
+<h3>Pickup person</h3><p>Guest Buyer guest@example.com 5551234567</p>
+<h2>4 Payment method</h2>
 <label>Card number <input autocomplete="cc-number"></label>
 <label>Expiration date <input autocomplete="cc-exp"></label>
 <label>Security code <input id="cvv"></label>
-<button>Continue</button>
+<button>Pay with two cards</button>
+<h4>Billing address</h4>
+<button onclick="document.getElementById('billing').style.display='block'">Add new</button>
+<div id="billing" style="display:none">
+<label>First name <input></label>
+<label>Last name <input></label>
+<label>Street address <input></label>
+<label>Apartment, suite, unit, floor, etc. (optional) <input></label>
+<label>City <input></label>
+<label for="billing-state">State</label> <select id="billing-state"><option value="">Select</option><option value="NY">NY</option><option value="CA">CA</option></select>
+<label>ZIP Code <input></label>
+</div>
 <p>Total: $49.99</p>
 <button onclick="location.href='confirmation.html'">Place order</button>
+<aside><h2>Summary</h2><p>Total: $49.99</p>
+<button>Place order</button></aside>
 </body></html>

@@ -170,6 +170,12 @@ class GuestDetailsIn(BaseModel):
     state: str
     zip: str
     card_name: str | None = None
+    # Pickup person defaults to the guest contact details above;
+    # set these only when someone else picks up.
+    pickup_first_name: str | None = None
+    pickup_last_name: str | None = None
+    pickup_email: str | None = None
+    pickup_phone: str | None = None
     card_number: str
     card_expiry: str
     card_cvv: str
@@ -181,6 +187,9 @@ class CheckoutIn(BaseModel):
     sku: str | None = None
     quantity: int = 1
     fulfillment: Literal["pickup", "delivery"] = "delivery"
+    # Delivery speed radio on the Shipping details section
+    # (live-captured); ignored for pickup.
+    shipping_speed: Literal["standard", "express"] = "standard"
     pickup_zip: str | None = None
     pickup_store: str | None = None
     checkout_mode: Literal["account", "guest"] = "account"
@@ -750,7 +759,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             fulfillment=body.fulfillment,
             pickup_zip=body.pickup_zip,
             pickup_store=body.pickup_store,
-            guest_details_enc=guest_enc)
+            guest_details_enc=guest_enc,
+            shipping_speed=body.shipping_speed)
         started = False
         if body.start:
             app.state.running_tasks.add(task_id)
@@ -766,6 +776,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return {"task_id": task_id, "state": TaskState.CREATED.value,
                 "checkout_mode": body.checkout_mode,
                 "fulfillment": body.fulfillment,
+                "shipping_speed": body.shipping_speed,
                 "dry_run": body.dry_run, "started": started,
                 "warnings": warnings,
                 "status_url": f"/api/checkout/{task_id}"}

@@ -176,7 +176,10 @@ class Database:
                 ("pickup_store",
                  "ALTER TABLE tasks ADD COLUMN pickup_store TEXT"),
                 ("guest_details_enc",
-                 "ALTER TABLE tasks ADD COLUMN guest_details_enc TEXT")):
+                 "ALTER TABLE tasks ADD COLUMN guest_details_enc TEXT"),
+                ("shipping_speed",
+                 "ALTER TABLE tasks ADD COLUMN shipping_speed"
+                 " TEXT NOT NULL DEFAULT 'standard'")):
             if column not in task_columns:
                 self.conn.execute(ddl)
         # Older DBs made account_id NOT NULL; guest tasks need NULL.
@@ -460,15 +463,17 @@ class Database:
                     fulfillment: str | None = None,
                     pickup_zip: str | None = None,
                     pickup_store: str | None = None,
-                    guest_details_enc: str | None = None) -> int:
+                    guest_details_enc: str | None = None,
+                    shipping_speed: str = "standard") -> int:
         cur = self.conn.execute(
             "INSERT INTO tasks(product_id, account_id, dry_run, priority,"
             " payment_method, checkout_mode, fulfillment, pickup_zip,"
-            " pickup_store, guest_details_enc, created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " pickup_store, guest_details_enc, shipping_speed,"
+            " created_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (product_id, account_id, int(dry_run), priority,
              payment_method, checkout_mode, fulfillment, pickup_zip,
-             pickup_store, guest_details_enc, _now()),
+             pickup_store, guest_details_enc, shipping_speed, _now()),
         )
         self.conn.commit()
         task_id = int(cur.lastrowid)

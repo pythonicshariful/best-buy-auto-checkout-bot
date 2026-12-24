@@ -34,11 +34,12 @@ from .selectors import (
     ADD_TO_CART_NAMES, CHECKOUT_NAMES, CONFIRM_NAMES, CONTINUE_NAMES,
     CSS_FALLBACKS, GUEST_CONTACT_LABELS, GUEST_FIELD_CSS,
     GUEST_FIELD_LABELS, GUEST_NAMES, GUEST_VALIDATION_ALERTS,
-    KEEP_ADDRESS_NAMES, PAYPAL_NAMES, STORE_SEARCH_NAMES,
+    KEEP_ADDRESS_NAMES, PAYPAL_NAMES, PICKUP_PERSON_DIALOG,
+    PICKUP_PERSON_LABELS, STORE_SEARCH_NAMES,
     STORE_SELECT_NAMES, STORE_ZIP_LABELS, SWITCH_TO_PICKUP_NAMES,
     SWITCH_TO_SHIPPING_NAMES, PageKind, fulfillment_available,
     fulfillment_names, guest_option_available, parse_order_number,
-    parse_price, parse_sku,
+    parse_price, parse_sku, shipping_speed_names,
 )
 from .session_vault import SessionVault
 from .state_machine import TaskState
@@ -545,10 +546,12 @@ class CheckoutWorker:
             if verdict == "major":
                 raise GuardrailStop("checkout address differs from entered address")
         await self.select_fulfillment(task, required=True)
+        if task.get("fulfillment") == "delivery":
+            await self._select_shipping_speed(task)
 
     # -- fulfillment (pickup / delivery) ------------------------------
     # Live-captured patterns where noted in app/selectors.py;
-    # guest/shipping-address/store-row selectors are UNVERIFIED.
+    # billing-input/store-row selectors are UNVERIFIED.
     # failure here parks NEEDS_MANUAL with a clear log, never guesses.
     async def select_fulfillment(self, task: dict,
                                  required: bool) -> bool:
@@ -560,15 +563,31 @@ class CheckoutWorker:
                 and not required:
             return True
         names = fulfillment_names(fulfillment)
-        # Signed-in pickup checkout: 'Switch to shipping' button
-        # (live-captured) instead of the radio pair.
-        switch = (SWITCH_TO_SHIPPING_NAMES if fulfillment == "delivery"
-                  else SWITCH_TO_PICKUP_NAMES)
-        clicked = await self.session.click_by_names(switch)
-        if not clicked:
-            clicked = await self.session.click_label_patterns(names)
-        if not clicked:
-            clicked = await self.session.click_by_names(names)
+        # Checkout shows a switch button for the OTHER option
+        # (live-captured both ways): 'Switch to shipping' means
+        # pickup is already selected, 'Switch to pickup' means
+        # shipping is. Never click the switch away from the
+        # requested fulfillment.
+        page_now = (await self.session.page_text()).lower()
+        already = (
+            (fulfillment == "pickup"
+             and "switch to shipping" in page_now)
+            or (fulfillment == "delivery"
+                and "switch to pickup" in page_now))
+        if already:
+            clicked = True
+            self.db.log_event(
+                task["id"], None,
+                f"fulfillment already selected: {fulfillment}")
+        else:
+            switch = (SWITCH_TO_SHIPPING_NAMES
+                      if fulfillment == "delivery"
+                      else SWITCH_TO_PICKUP_NAMES)
+            clicked = await self.session.click_by_names(switch)
+            if not clicked:
+                clicked = await self.session.click_label_patterns(names)
+            if not clicked:
+                clicked = await self.session.click_by_names(names)
         text = await self.session.page_text()
         if clicked:
             await asyncio.sleep(1.5)
@@ -597,8 +616,57 @@ class CheckoutWorker:
                 "page yet; will retry at checkout")
             return False
         if fulfillment == "pickup":
+            # Live pickup details: radio 'In-Store' exact.
+            await self.session.click_label_patterns([r"^in-store$"])
             await self._select_pickup_store(task, required=required)
         return True
+
+    async def _select_shipping_speed(self, task: dict) -> None:
+        """Shipping details speed radio (live-captured):
+        /^Standard Shipping/ or /^Express Shipping/. Standard is
+        the page default, so a missing standard radio is logged,
+        not fatal; a requested express radio that is absent parks
+        NEEDS_MANUAL instead of silently shipping standard."""
+        assert self.session is not None
+        speed = task.get("shipping_speed") or "standard"
+        names = shipping_speed_names(speed)
+        clicked = await self.session.click_label_patterns(names)
+        if not clicked:
+            clicked = await self.session.click_by_names(names)
+        if clicked:
+            await asyncio.sleep(1)
+            self.db.log_event(task["id"], None,
+                              f"shipping speed selected: {speed}")
+        elif speed == "express":
+            raise NeedsManual(
+                "Express Shipping option not found on Shipping "
+                "details section; human needed")
+        else:
+            self.db.log_event(
+                task["id"], None,
+                "Standard Shipping radio not shown; assuming "
+                "page default")
+
+    async def _click_change_until(self, markers: list[str]) -> bool:
+        """Checkout has three identical 'Change' buttons (pickup
+        location / pickup person / contact info, live-captured).
+        Click each in turn until a dialog/section containing one
+        of the markers appears; close anything else opened."""
+        assert self.session is not None
+        count = await self.session.count_by_name("Change")
+        for index in range(count):
+            if not await self.session.click_nth_by_name(
+                    "Change", index):
+                continue
+            await asyncio.sleep(1.5)
+            text = (await self.session.page_text()).lower()
+            if any(marker in text for marker in markers):
+                return True
+            closed = await self.session.click_by_names([r"^close$"])
+            if not closed:
+                await self.session.press_escape()
+            await asyncio.sleep(0.5)
+        return False
 
     async def _select_pickup_store(self, task: dict,
                                    required: bool) -> None:
@@ -612,6 +680,13 @@ class CheckoutWorker:
         if not opened:
             opened = await self.session.click_label_patterns(
                 STORE_SEARCH_NAMES)
+        if not opened:
+            # Guest/signed-in pickup checkout: the pickup-location
+            # 'Change' button opens the store drawer (headings
+            # 'Select Pickup Location' / 'Choose Pickup Store').
+            opened = await self._click_change_until(
+                ["select pickup location", "choose pickup store",
+                 "zip or city, state"])
         if opened:
             await asyncio.sleep(1.5)
         if zip_code:
@@ -673,7 +748,18 @@ class CheckoutWorker:
         assert self.session is not None
         if value is None or str(value) == "":
             return True  # optional/empty: nothing to fill
+        if field == "state":
+            # Live: combobox 'State', native select of state codes.
+            if await self.session.select_by_label("State", str(value)):
+                return True
+            if await self.session.select_by_label(
+                    "State", str(value), exact=False):
+                return True
         for label in GUEST_FIELD_LABELS.get(field, []):
+            # Exact live-captured label first, then looser match.
+            if await self.session.fill_by_label(
+                    label, str(value), exact=True):
+                return True
             if await self.session.fill_by_label(label, str(value)):
                 return True
         css = GUEST_FIELD_CSS.get(field, [])
@@ -683,21 +769,10 @@ class CheckoutWorker:
         return await self.session.fill_first(css, str(value))
 
     async def _fill_guest_fields(self, task: dict, details: dict,
-                                 include_card: bool) -> None:
-        """Fill contact/address (and card only when live). Field
-        NAMES may be logged; values -- above all card number/CVV --
-        are never logged."""
-        fields = ["email", "first_name", "last_name", "phone"]
-        if task.get("fulfillment") != "pickup":
-            fields += ["address_line1", "address_line2", "city",
-                       "state", "zip"]
-        else:
-            # Pickup still needs billing address for the card.
-            fields += ["address_line1", "address_line2", "city",
-                       "state", "zip"]
-        if include_card:
-            fields += ["card_name", "card_number", "card_expiry",
-                       "card_cvv"]
+                                 fields: list[str]) -> list[str]:
+        """Fill the named guest fields; return names not filled.
+        Field NAMES may be logged; values -- above all card
+        number/CVV -- are never logged."""
         missing = []
         for field in fields:
             value = details.get(field)
@@ -706,15 +781,117 @@ class CheckoutWorker:
                     missing.append(field + " (not supplied)")
                 continue
             if not await self._fill_field(field, value):
-                # A field may legitimately be absent on this step
-                # (multi-step checkout); only fail at the end if a
-                # required one was never fillable anywhere.
                 missing.append(field)
         if missing:
             self.db.log_event(
                 task["id"], None,
                 "guest fields not filled on this step: "
                 + ", ".join(missing))
+        return missing
+
+    async def _edit_pickup_person(self, task: dict,
+                                  details: dict) -> None:
+        """Guest pickup: if the Pickup person section does not
+        already show the requested person, open the live-captured
+        'Edit Pickup Person' dialog via its 'Change' button and
+        fill exact labels, then Confirm. Values never logged."""
+        assert self.session is not None
+        text = await self.session.page_text()
+        if "pickup person" not in text.lower():
+            self.db.log_event(
+                task["id"], None,
+                "Pickup person section not shown on this page; "
+                "skipping pickup-person edit")
+            return
+        person = {
+            "first_name": details.get("pickup_first_name")
+            or details.get("first_name"),
+            "last_name": details.get("pickup_last_name")
+            or details.get("last_name"),
+            "email": details.get("pickup_email")
+            or details.get("email"),
+            "phone": details.get("pickup_phone")
+            or details.get("phone"),
+        }
+        if all(str(v) in text for v in person.values() if v):
+            self.db.log_event(task["id"], None,
+                              "pickup person already matches")
+            return
+        opened = await self._click_change_until(
+            [PICKUP_PERSON_DIALOG.lower()])
+        if not opened:
+            raise NeedsManual(
+                "'Edit Pickup Person' dialog not found via Change "
+                "buttons; human needed")
+        missing = []
+        for field, label in PICKUP_PERSON_LABELS.items():
+            value = person.get(field)
+            if not value or not await self.session.fill_by_label(
+                    label, str(value), exact=True):
+                missing.append(field)
+        if missing:
+            raise NeedsManual(
+                "pickup person fields not filled: "
+                + ", ".join(missing))
+        if not await self.session.click_by_names([r"^confirm$"]):
+            raise NeedsManual(
+                "pickup person Confirm button not found")
+        await asyncio.sleep(1.5)
+        self.db.log_event(task["id"], None,
+                          "pickup person updated via Edit Pickup "
+                          "Person dialog")
+
+    async def _fill_billing_address(self, task: dict,
+                                    details: dict) -> None:
+        """Billing address section (live-captured heading + 'Add
+        new' button; input fields behind 'Add new' UNVERIFIED).
+        No same-as-shipping checkbox exists live. Billing labels
+        duplicate shipping labels, so fill the LAST match. If the
+        section is absent, nothing to do; if fields cannot be
+        filled after 'Add new', park NEEDS_MANUAL."""
+        assert self.session is not None
+        if "billing address" not in (
+                await self.session.page_text()).lower():
+            return
+        fields = ["first_name", "last_name", "address_line1",
+                  "address_line2", "city", "state", "zip"]
+
+        async def fill_all() -> list[str]:
+            missing = []
+            for field in fields:
+                value = details.get(field)
+                if value is None or str(value) == "":
+                    if field != "address_line2":
+                        missing.append(field)
+                    continue
+                filled = False
+                if field == "state":
+                    filled = await self.session.select_by_label(
+                        "State", str(value), last=True)
+                if not filled:
+                    for label in GUEST_FIELD_LABELS.get(field, []):
+                        if await self.session.fill_by_label(
+                                label, str(value), exact=True,
+                                last=True):
+                            filled = True
+                            break
+                if not filled:
+                    missing.append(field)
+            return missing
+
+        missing = await fill_all()
+        if missing:
+            # Fields render only after 'Add new' (live-captured).
+            if await self.session.click_by_names([r"^add new$"]):
+                await asyncio.sleep(1.5)
+                missing = await fill_all()
+        if missing:
+            raise NeedsManual(
+                "billing address fields not filled (unverified "
+                "selectors behind 'Add new'): "
+                + ", ".join(missing))
+        self.db.log_event(task["id"], None,
+                          "billing address filled")
 
     async def _guest_checkout(self, task: dict) -> None:
         assert self.session is not None
@@ -733,7 +910,9 @@ class CheckoutWorker:
                     PageKind.TWO_FA):
                 break
         await self._fail_if_manual(task)
-        # Sign-in wall: choose guest, never sign in.
+        # Sign-in wall: choose guest, never sign in. 'Continue as
+        # Guest' role varies link/button between renders;
+        # click_by_names matches exact text across both roles.
         text = await self.session.page_text()
         if await self.session.kind() is PageKind.SIGNIN \
                 or guest_option_available(text):
@@ -744,8 +923,8 @@ class CheckoutWorker:
                     GUEST_NAMES)
             if not guest_clicked:
                 raise NeedsManual(
-                    "'Continue as guest' option not found "
-                    "(selector not live-verified); human needed")
+                    "'Continue as Guest' option not found "
+                    "(link or button); human needed")
             await asyncio.sleep(2)
             self.db.log_event(task["id"], None,
                               "guest checkout entered")
@@ -784,27 +963,68 @@ class CheckoutWorker:
                     f"guest Contact info rejected: {alert}")
         self.db.log_event(task["id"], None,
                           "guest Contact info submitted")
-        # Later accordion sections in order: fulfillment
-        # (Pickup details / Shipping address+details), then
-        # Payment method. Those fields are UNVERIFIED live.
+        # Later accordion sections in order (live-captured):
+        # pickup = Pickup details -> Payment method; shipping =
+        # Shipping address -> Shipping details -> Payment method
+        # (payment already expanded below shipping details).
         await self.select_fulfillment(task, required=True)
-        # Contact/address now; card only on a live run.
-        await self._fill_guest_fields(
-            task, details, include_card=not task["dry_run"])
-        await self.session.click_by_names(CONTINUE_NAMES,
-                                           timeout_ms=3_000)
-        await asyncio.sleep(2)
-        await self._fail_if_manual(task)
-        if not task["dry_run"]:
-            # Payment may be a later step than address: fill card
-            # again here so a two-step checkout still gets it.
-            await self._fill_guest_fields(task, details,
-                                          include_card=True)
+        if task.get("fulfillment") == "pickup":
+            await self._edit_pickup_person(task, details)
+        else:
+            missing = await self._fill_guest_fields(
+                task, details,
+                ["first_name", "last_name", "address_line1",
+                 "address_line2", "city", "state", "zip"])
+            required_missing = [
+                m for m in missing
+                if not m.startswith("address_line2")]
+            if required_missing and "shipping address" in (
+                    await self.session.page_text()).lower():
+                raise NeedsManual(
+                    "shipping address fields not filled: "
+                    + ", ".join(required_missing))
+            # Shipping address section Continue (live-captured);
+            # Shipping details itself has no Continue.
+            await self.session.click_by_names(
+                [r"^continue$"], timeout_ms=3_000)
+            await asyncio.sleep(2)
+            await self._fail_if_manual(task)
+            await self._select_shipping_speed(task)
+        if task["dry_run"]:
+            self.db.log_event(
+                task["id"], None,
+                "guest checkout form walked "
+                "(dry-run: card not entered)")
+            return
+        # Live payment (live-captured): 'Card number' exact label
+        # is initially the ONLY card field; typing it immediately
+        # reveals 'Expiration date' (MM/YY) + 'Security code'
+        # (CVV) exact labels and the Billing address section.
+        # No name-on-card field, no same-as-shipping checkbox.
+        missing = await self._fill_guest_fields(
+            task, details, ["card_number"])
+        if missing:
+            raise NeedsManual(
+                "guest Card number field not found "
+                "(live-captured label 'Card number')")
+        # Wait for expiry/security-code to render after typing.
+        blocking = ["card_expiry", "card_cvv"]
+        for _ in range(5):
+            await asyncio.sleep(1)
+            missing = await self._fill_guest_fields(
+                task, details, blocking)
+            if not missing:
+                break
+        if missing:
+            raise NeedsManual(
+                "guest Expiration date/Security code fields not "
+                "filled after card number entry: "
+                + ", ".join(missing))
+        await self._fill_billing_address(task, details)
         self.db.log_event(
             task["id"], None,
-            "guest checkout form walked"
-            + (" (dry-run: card not entered)" if task["dry_run"]
-               else " (live: card entered, not logged)"))
+            "guest checkout form walked "
+            "(live: card entered, not logged)")
 
     async def guest_confirm(self, task: dict) -> str:
         """Place the guest order. Only reached when dry_run is
@@ -827,12 +1047,13 @@ class CheckoutWorker:
             ["button[data-track='Place your Order - Docked']",
              "button[data-track*='Place your Order']"])
         if not clicked:
+            # Two live 'Place order' buttons (main first, summary
+            # second); click_by_names clicks .first() visible.
             clicked = await self.session.click_by_names(
                 [r"^place order$", r"place your order"])
         if not clicked:
             raise NeedsManual(
-                "Place order button not found (guest; selector "
-                "not live-verified)")
+                "Place order button not found (guest)")
         await asyncio.sleep(5)
         await self._fail_if_manual(task)
         text = await self.session.page_text()

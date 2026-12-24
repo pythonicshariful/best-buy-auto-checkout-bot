@@ -311,7 +311,10 @@ class BrowserSession:
     async def click_by_names(self, name_patterns: list[str],
                              timeout_ms: int = 10_000) -> bool:
         """Click the first visible button/link whose accessible name
-        matches one of the patterns. Returns False if none is found."""
+        matches one of the patterns. Returns False if none is found.
+        .first() is deliberate: checkout renders TWO 'Place order'
+        buttons (main + summary, live-captured), so a bare exact
+        locator would strict-mode fail; main column is first."""
         assert self.page is not None
         for pattern in name_patterns:
             locator = self.page.get_by_role(
@@ -434,13 +437,84 @@ class BrowserSession:
                 continue
         return False
 
-    async def fill_by_label(self, label: str, value: str,
-                            exact: bool = False) -> bool:
-        """Fill a textbox by its accessible label (live sign-in
-        field: 'Phone number or email address', 2026-12-21)."""
+    async def select_by_label(self, label: str, value: str,
+                              exact: bool = True,
+                              last: bool = False) -> bool:
+        """Choose a native <select>/combobox option by its label
+        (live guest shipping address: combobox 'State' of state
+        codes, 2026-12-24)."""
         assert self.page is not None
         try:
-            locator = self.page.get_by_label(label, exact=exact).first
+            found = self.page.get_by_label(label, exact=exact)
+            locator = found.last if last else found.first
+            if await locator.count() and await locator.is_visible():
+                try:
+                    await locator.select_option(value=value)
+                except Exception:
+                    await locator.select_option(label=value)
+                return True
+        except Exception:
+            pass
+        return False
+
+    async def click_nth_by_name(self, name: str, index: int,
+                                timeout_ms: int = 5_000) -> bool:
+        """Click the index-th visible button/link with this exact
+        accessible name (checkout has three identical 'Change'
+        buttons; caller verifies which section opened)."""
+        assert self.page is not None
+        seen = 0
+        for role in ("button", "link"):
+            locator = self.page.get_by_role(role, name=name, exact=True)
+            try:
+                count = await locator.count()
+            except Exception:
+                continue
+            for i in range(count):
+                item = locator.nth(i)
+                try:
+                    if not await item.is_visible():
+                        continue
+                except Exception:
+                    continue
+                if seen == index:
+                    try:
+                        await item.click(timeout=timeout_ms)
+                        return True
+                    except Exception:
+                        return False
+                seen += 1
+        return False
+
+    async def count_by_name(self, name: str) -> int:
+        assert self.page is not None
+        total = 0
+        for role in ("button", "link"):
+            try:
+                total += await self.page.get_by_role(
+                    role, name=name, exact=True).count()
+            except Exception:
+                pass
+        return total
+
+    async def press_escape(self) -> None:
+        assert self.page is not None
+        try:
+            await self.page.keyboard.press("Escape")
+        except Exception:
+            pass
+
+    async def fill_by_label(self, label: str, value: str,
+                            exact: bool = False,
+                            last: bool = False) -> bool:
+        """Fill a textbox by its accessible label (live sign-in
+        field: 'Phone number or email address', 2026-12-21).
+        last=True targets the later of duplicate labels (billing
+        address fields repeat shipping-address labels)."""
+        assert self.page is not None
+        try:
+            found = self.page.get_by_label(label, exact=exact)
+            locator = found.last if last else found.first
             if await locator.count() and await locator.is_visible():
                 await locator.fill(value)
                 return True

@@ -91,16 +91,31 @@ PICKUP_NAMES = [r"^pickup\s*[\u2013\u2014-]", r"store pickup",
                 r"pickup at", r"^pickup$", r"pick up in store"]
 DELIVERY_NAMES = [r"^shipping\s*[\u2013\u2014-]", r"^shipping$",
                   r"ship to", r"home delivery", r"^delivery$"]
-# Checkout (pickup selected) offers button 'Switch to shipping'
-# (live-captured). The reverse label was not captured.
+# Checkout (pickup selected) offers button 'Switch to shipping';
+# shipping selected offers 'Switch to pickup' (both live-captured
+# 2026-12-24, guest + signed-in). Presence of one switch button
+# means the OTHER fulfillment is currently selected. 'Switch to
+# pickup' opens the store drawer (dialog 'Select a store to see
+# local inventory and pricing', heading 'Select Pickup Location').
 SWITCH_TO_SHIPPING_NAMES = [r"^switch to shipping$"]
-SWITCH_TO_PICKUP_NAMES = [r"^switch to pickup$"]  # UNVERIFIED label
+SWITCH_TO_PICKUP_NAMES = [r"^switch to pickup$"]
+# Shipping details speed radios (live-captured guest 2026-12-24):
+# accessible names 'Standard Shipping \u2013 $5.49' / 'Express
+# Shipping \u2013 ...' (en-dash + dynamic price tail). No separate
+# Continue in that section; Payment is already expanded below.
+SHIPPING_SPEED_NAMES = {
+    "standard": [r"^standard shipping\s*[\u2013\u2014-]"],
+    "express": [r"^express shipping\s*[\u2013\u2014-]"],
+}
 # --- Guest checkout: entry + Contact info LIVE-CAPTURED 2026-12-24 -
 # Checkout sign-in step (/identity/signin?token=...): heading
 # 'Sign In', textbox 'Phone number or email address', button
 # 'Continue', guest LINK exact text 'Continue as Guest' ->
 # /checkout/r/standard (token params vary, never hard-code). No
-# guest email field on that step. Guest checkout
+# guest email field on that step. 'Continue as Guest' ROLE VARIES
+# between renders: sometimes a link, sometimes a button (under a
+# 'New Customers' heading) -- match exact text across both roles
+# (click_by_names tries button then link). Guest checkout
 # (/checkout/c/standard) is a numbered accordion, only section 1
 # expanded: '1 Contact info' with textbox 'Email address', textbox
 # 'Phone number' (both required, validation alerts 'Please enter a
@@ -108,10 +123,37 @@ SWITCH_TO_PICKUP_NAMES = [r"^switch to pickup$"]  # UNVERIFIED label
 # (only one on the page). Later sections stay collapsed until
 # section 1 completes: pickup = '2 Pickup details',
 # '3 Payment method'; shipping = '2 Shipping address',
-# '3 Shipping details', '4 Payment method'. 'Place order' once.
-# STILL UNVERIFIED live: pickup-person, shipping-address, billing
-# and card fields (behind Contact-info Continue) -- wording-based
-# patterns below, NEEDS_MANUAL when absent, never claimed proven.
+# '3 Shipping details', '4 Payment method'. TWO 'Place order'
+# buttons in both guest variants (main column first in DOM,
+# summary column second, both enabled, exact text) -- a bare
+# getByRole exact would strict-mode fail; always use .first()
+# (click_by_names does) or filter visible + first.
+# Sections behind Contact-info Continue LIVE-CAPTURED 2026-12-24
+# (signed-out guest, inspection only): shipping address exact
+# labels in GUEST_FIELD_LABELS below (State is a native-select
+# combobox of state codes, checkbox 'Text me updates about my
+# order.', button 'Continue'; collapsed form has 'Change');
+# shipping details speed radios + 'Switch to pickup'; payment
+# textbox 'Card number' is initially the ONLY card field rendered
+# (plus buttons 'Pay with two cards', 'Add gift card, store
+# credit or discount code', PayPal iframe 'PayPal' with link
+# 'PayPal Checkout'). Typing a card number (auto-groups in 4s,
+# brand detection) immediately reveals textbox 'Expiration date'
+# (placeholder 'MM/YY') and textbox 'Security code' (placeholder
+# 'CVV'), exact labels, plus heading 'Billing address' (h4) with
+# button 'Add new' exact and possibly a saved billing-address
+# button; NO name-on-card field, NO same-as-shipping checkbox.
+# Extra fields stay visible after clearing the card number.
+# Pickup details 'Switch to shipping', radio
+# 'In-Store' exact, 'Pickup location'/'Pickup person' h3s, three
+# 'Change' buttons (scope by section); pickup-person Change opens
+# dialog 'Edit Pickup Person' (textbox 'First name'/'Last name'/
+# 'Email address'/'Phone number', button 'Confirm', button
+# 'Close').
+# STILL UNVERIFIED live: billing-address input fields (only
+# after clicking 'Add new', not captured) and per-store select
+# rows -- wording-based patterns below, NEEDS_MANUAL when absent,
+# never claimed proven. Expiry/security-code labels ARE captured.
 # Raw id/class/data-* attributes were not capturable via the
 # browser view; accessible-name (label/role) locators are used,
 # which Playwright supports natively. Do not invent attributes.
@@ -123,15 +165,25 @@ GUEST_VALIDATION_ALERTS = [
     "please enter a valid email address",
     "please enter a valid phone number",
 ]
+# Pickup person dialog (live-captured): exact labels + buttons.
+PICKUP_PERSON_DIALOG = "Edit Pickup Person"
+PICKUP_PERSON_LABELS = {"first_name": "First name",
+                        "last_name": "Last name",
+                        "email": "Email address",
+                        "phone": "Phone number"}
+# Shipping-address section extras (live-captured).
+SHIPPING_TEXT_UPDATES_LABEL = "Text me updates about my order."
 # Wording that means the option is shown but cannot be chosen.
 FULFILLMENT_UNAVAILABLE = [
     r"unavailable", r"not available", r"sold out",
     r"out of stock", r"no stores", r"cannot be shipped",
 ]
 # Store drawer (live-captured): cart button 'Check other stores',
-# PDP button 'Check other locations', dialog 'Select a store to see
-# local inventory and pricing', heading 'Choose Pickup Store',
-# textbox 'Zip or City, State', button 'Go!', tab 'Best Buy stores'.
+# PDP button 'Check other locations', guest 'Switch to pickup';
+# dialog 'Select a store to see local inventory and pricing',
+# heading 'Choose Pickup Store' (cart) / 'Select Pickup Location'
+# (guest checkout), textbox 'Zip or City, State', button 'Go!',
+# tab 'Best Buy stores', button 'Close'.
 STORE_SEARCH_NAMES = [r"^check other stores$",
                       r"^check other locations$",
                       r"find a store", r"change store",
@@ -144,8 +196,10 @@ STORE_SELECT_NAMES = [r"select this store", r"make this my store",
 CONTINUE_NAMES = [r"continue to payment", r"continue to review",
                   r"^continue$", r"review (your )?order"]
 
-# Guest payment/contact fields. Label text first (worker tries
-# fill_by_label), CSS fallbacks here. NOT LIVE-CAPTURED, see above.
+# Guest fields. Exact live-captured label first (worker tries
+# fill_by_label exact, then non-exact), CSS fallbacks after.
+# Expiry/security-code exact labels captured; billing
+# input labels remain UNVERIFIED behind 'Add new' (see above).
 # (Account checkout payment section IS live-captured: heading
 # 'Payment method', saved card masked, textbox 'Security code'
 # required, 'Place order' button twice with that exact text.)
@@ -155,13 +209,15 @@ GUEST_FIELD_LABELS = {
     "last_name": ["Last name"],
     "phone": ["Phone number", "Phone"],
     "address_line1": ["Street address", "Address line 1", "Address"],
-    "address_line2": ["Address line 2", "Apt, suite, etc. (optional)"],
+    "address_line2": ["Apartment, suite, unit, floor, etc. (optional)",
+                      "Address line 2", "Apt, suite, etc. (optional)"],
     "city": ["City"],
     "state": ["State"],
-    "zip": ["ZIP code", "Zip code", "Postal code"],
-    "card_number": ["Card number", "Credit card number"],
-    "card_expiry": ["Expiration date", "Expiry date", "Exp. date"],
-    "card_cvv": ["Security code", "CVV"],
+    "zip": ["ZIP Code", "ZIP code", "Postal code"],
+    "card_number": ["Card number"],  # exact live label; only
+    # card field rendered until a number is typed
+    "card_expiry": ["Expiration date"],  # exact, placeholder MM/YY
+    "card_cvv": ["Security code"],  # exact, placeholder CVV
     "card_name": ["Name on card", "Cardholder name"],
 }
 GUEST_FIELD_CSS = {
@@ -215,6 +271,11 @@ def fulfillment_available(text: str, fulfillment: str) -> bool:
                 continue
             return True
     return False
+
+
+def shipping_speed_names(speed: str) -> list[str]:
+    return SHIPPING_SPEED_NAMES.get(speed or "standard",
+                                    SHIPPING_SPEED_NAMES["standard"])
 
 
 def guest_option_available(text: str) -> bool:

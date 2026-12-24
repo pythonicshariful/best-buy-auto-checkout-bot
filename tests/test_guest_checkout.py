@@ -1,8 +1,10 @@
 """Guest checkout + pickup/delivery + /api/checkout tests.
 
 Fixture/API level only: this proves validation, selector-pattern
-matching and the worker walk on local fixture pages. It does NOT
-prove live bestbuy.com guest/pickup selectors.
+matching and the worker walk on local fixture pages built from the
+live-captured labels (2026-12-24). It does NOT prove a live
+bestbuy.com place-order, nor the still-unverified billing-input/
+store-row selectors.
 """
 import asyncio
 import json
@@ -17,8 +19,13 @@ from app.config import Settings
 from app.crypto import SecretBox, generate_key
 from app.db import Database
 from app.main import create_app
-from app.selectors import (fulfillment_available,
-                           guest_option_available)
+from app.selectors import (GUEST_FIELD_LABELS, GUEST_NAMES,
+                           PICKUP_PERSON_LABELS,
+                           SWITCH_TO_PICKUP_NAMES,
+                           SWITCH_TO_SHIPPING_NAMES,
+                           fulfillment_available,
+                           guest_option_available,
+                           shipping_speed_names)
 from app.state_machine import TaskState
 from app.worker import CheckoutWorker
 
@@ -195,3 +202,58 @@ def test_guest_live_fixture_places_order_and_guard_blocks(tmp_path):
     assert final is TaskState.FAILED
     assert db.stats()["orders"] == 0
     db.close()
+
+
+def test_live_captured_guest_labels_and_speed_patterns():
+    # Exact labels captured live 2026-12-24 (signed-out guest).
+    assert GUEST_FIELD_LABELS["address_line2"][0] == \
+        "Apartment, suite, unit, floor, etc. (optional)"
+    assert GUEST_FIELD_LABELS["zip"][0] == "ZIP Code"
+    assert GUEST_FIELD_LABELS["card_number"] == ["Card number"]
+    # Revealed after typing card number (live-captured exact).
+    assert GUEST_FIELD_LABELS["card_expiry"] == ["Expiration date"]
+    assert GUEST_FIELD_LABELS["card_cvv"] == ["Security code"]
+    assert PICKUP_PERSON_LABELS == {
+        "first_name": "First name", "last_name": "Last name",
+        "email": "Email address", "phone": "Phone number"}
+    assert SWITCH_TO_PICKUP_NAMES == [r"^switch to pickup$"]
+    assert SWITCH_TO_SHIPPING_NAMES == [r"^switch to shipping$"]
+    # Continue as Guest: exact text, role varies link/button.
+    assert GUEST_NAMES[0] == r"^continue as guest$"
+    assert guest_option_available("New Customers\nContinue as Guest")
+    # Shipping speed radios: en-dash + dynamic price tail.
+    import re
+    assert re.search(shipping_speed_names("standard")[0],
+                     "standard shipping \u2013 $5.49")
+    assert re.search(shipping_speed_names("express")[0],
+                     "express shipping \u2013 $19.99")
+    assert not re.search(shipping_speed_names("express")[0],
+                         "standard shipping \u2013 $5.49")
+    form = (SITE / "guest-form.html").read_text()
+    for label in ("Apartment, suite, unit, floor, etc. (optional)",
+                  "ZIP Code", "Card number", "Standard Shipping",
+                  "Express Shipping", "In-Store", "Pickup person",
+                  "Expiration date", "Security code",
+                  "Billing address", "Add new"):
+        assert label in form
+
+
+def test_shipping_speed_api_default_and_express(tmp_path):
+    client = make_client(tmp_path)
+    res = client.post("/api/checkout", json={
+        "sku": "1234567", "checkout_mode": "guest", "guest": GUEST,
+        "fulfillment": "delivery", "start": False})
+    assert res.status_code == 200
+    assert res.json()["shipping_speed"] == "standard"
+    res = client.post("/api/checkout", json={
+        "sku": "1234567", "checkout_mode": "guest", "guest": GUEST,
+        "fulfillment": "delivery", "shipping_speed": "express",
+        "start": False})
+    assert res.status_code == 200
+    assert res.json()["shipping_speed"] == "express"
+    status = client.get(res.json()["status_url"])
+    assert status.json()["task"]["shipping_speed"] == "express"
+    res = client.post("/api/checkout", json={
+        "sku": "1234567", "checkout_mode": "guest", "guest": GUEST,
+        "shipping_speed": "overnight", "start": False})
+    assert res.status_code == 422
