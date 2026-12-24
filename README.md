@@ -59,6 +59,44 @@ Dashboard: `http://127.0.0.1:8765/` — add Best Buy accounts there
 (email, password, IMAP for email codes, saved-card CVV), proxies,
 and watch task logs. Health: `GET /health`.
 
+## Guest dry-run test (Windows)
+
+One command that proves the guest flow on your own PC without
+placing an order. The dashboard has no guest task form (guest is
+API-only), so this script calls the API for you with test details
+and `dry_run: true`.
+
+1. Clone the repo and enter the folder:
+
+   ```bat
+   git clone https://github.com/pythonicshariful/best-buy-auto-checkout-bot.git
+   cd best-buy-auto-checkout-bot
+   ```
+
+2. Start the bot: double-click `run.bat` (first run installs
+   everything) and keep that window open until the dashboard
+   loads at `http://127.0.0.1:8765/`.
+3. Open a **second terminal** in the same folder and run:
+
+   ```bat
+   .venv\Scripts\python.exe scripts\guest_dryrun.py
+   ```
+
+   Options: `--fulfillment delivery` (default `pickup`),
+   `--sku 1498843`, `--port 8765`. If `BOT_API_TOKEN` is set in
+   `.env`, also set it in this terminal
+   (`set BOT_API_TOKEN=...`) or pass `--token ...`.
+
+Success looks like: a Chrome window walks product → cart →
+checkout → Continue as Guest → guest form, stops **before**
+Place order (card never typed), and the script ends with
+`PASS: guest dry-run walked checkout...` and `orders=0`.
+
+If it ends with `BLOCKED`, send a screenshot of the full second
+terminal output plus the dashboard task log for that task. Do not
+send `.env` or any token. "Could not connect" means `run.bat`
+is not running yet — start it first, then re-run the script.
+
 ## API for your site
 
 Header `X-Api-Token: <BOT_API_TOKEN>` when a token is set.
