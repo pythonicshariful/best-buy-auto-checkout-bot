@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Best Buy Bot — Local Dashboard</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <header>
+    <h1>Best Buy Bot</h1>
+    <span id="mode" class="badge">loading…</span>
+    <button id="launch-chrome" type="button">Launch real Chrome (attach mode)</button>
+    <button id="kill" class="danger">Kill switch</button>
+  </header>
+
+  <p id="key-warning" class="warning" hidden>
+    ⚠️ BOT_MASTER_KEY is not set — passwords cannot be saved (the API refuses
+    plaintext secrets). Set it in <code>.env</code> and restart to add
+    accounts with passwords or proxies with passwords.
+  </p>
+
+  <section class="cards" id="stats"></section>
+
+  <section class="panel">
+    <h2>Chrome profiles</h2>
+    <p>Add as many named Chrome profiles as you like. Each launches
+       in its own folder/port, with its own proxy and captcha solver;
+       sign in to Best Buy once per profile. Dry-runs attach to the
+       most recently launched profile.</p>
+    <form id="max-open-form" class="inline">
+      <label>Max open profiles at once
+        <input name="max_open_profiles" id="max-open-profiles"
+               type="number" min="1" max="50" value="3">
+      </label>
+      <button type="submit">Save limit</button>
+      <p class="msg" id="max-open-msg"></p>
+    </form>
+    <form id="profile-form">
+      <label>Profile name
+        <input name="name" required placeholder="e.g. account-1">
+      </label>
+      <label>Account ID (optional)
+        <input name="account_id" type="number" min="1">
+      </label>
+      <label>Proxy (optional, this profile only)
+        <select name="proxy_id" id="profile-proxy">
+          <option value="">— no proxy —</option>
+        </select>
+      </label>
+      <label>Captcha solver
+        <select name="captcha_solver" id="profile-solver">
+          <option value="none">None (park for human)</option>
+          <option value="nopecha">NopeCHA</option>
+          <option value="2captcha">2captcha</option>
+          <option value="capsolver">CapSolver</option>
+        </select>
+      </label>
+      <label>Captcha API key (stored encrypted)
+        <input name="captcha_api_key" type="password"
+               autocomplete="new-password"
+               placeholder="your solver account key">
+      </label>
+      <button type="submit">Add profile</button>
+      <p class="msg" id="profile-msg"></p>
+    </form>
+    <div id="profiles"></div>
+  </section>
+
+  <section class="grid">
+    <div class="panel">
+      <h2>Add account</h2>
+      <form id="account-form">
+        <label>Email
+          <input name="email" type="email" required placeholder="buyer@example.com">
+        </label>
+        <label>Password (stored encrypted)
+          <input name="password" type="password" autocomplete="new-password"
+                 placeholder="Best Buy account password">
+        </label>
+        <label>Group
+          <input name="group_name" value="default">
+        </label>
+        <label>IMAP email for OTP (blank = same email)
+          <input name="imap_username" type="email"
+                 placeholder="mailbox that receives Best Buy codes">
+        </label>
+        <label>Gmail app password for IMAP OTP (stored encrypted)
+          <input name="imap_app_password" type="password"
+                 autocomplete="new-password"
+                 placeholder="16-character app password">
+        </label>
+        <button type="submit">Add account</button>
+        <p class="msg" id="account-msg"></p>
+      </form>
+      <details>
+        <summary>Bulk import accounts (CSV)</summary>
+        <form id="account-import-form">
+          <label>One per line: <code>email,password,group_name</code>
+            <textarea name="text" rows="5" required
+              placeholder="a@example.com,pass1,default&#10;b@example.com,pass2,default"></textarea>
+          </label>
+          <button type="submit">Import accounts</button>
+          <p class="msg" id="account-import-msg"></p>
+        </form>
+      </details>
+    </div>
+
+    <div class="panel">
+      <h2>Add product</h2>
+      <form id="product-form">
+        <label>Product URL
+          <input name="url" type="url" required
+                 placeholder="https://www.bestbuy.com/site/...">
+        </label>
+        <label>Title
+          <input name="title" placeholder="e.g. MacBook Air M4">
+        </label>
+        <div class="row">
+          <label>SKU
+            <input name="sku" placeholder="optional">
+          </label>
+          <label>Max price ($)
+            <input name="max_price" type="number" min="0" step="0.01"
+                   placeholder="optional">
+          </label>
+          <label>Qty
+            <input name="quantity" type="number" min="1" value="1">
+          </label>
+        </div>
+        <button type="submit">Add product</button>
+        <p class="msg" id="product-msg"></p>
+      </form>
+      <details>
+        <summary>Import proxies</summary>
+        <form id="proxy-import-form">
+          <label>One per line: <code>host:port</code> or
+            <code>host:port:user:pass</code>
+            <textarea name="text" rows="5" required
+              placeholder="1.2.3.4:8080:user:pass"></textarea>
+          </label>
+          <button type="submit">Import proxies</button>
+          <p class="msg" id="proxy-import-msg"></p>
+        </form>
+      </details>
+    </div>
+  </section>
+
+  <section>
+    <div class="panel">
+      <h2>Accounts</h2>
+      <form id="edit-account-form" hidden>
+        <h3 id="edit-account-title">Edit account</h3>
+        <input type="hidden" name="id">
+        <label>Best Buy email
+          <input name="email" type="email" required></label>
+        <label>Best Buy password (blank = keep existing)
+          <input name="password" type="password"
+                 autocomplete="new-password"></label>
+        <label>IMAP email for OTP (blank = same email)
+          <input name="imap_username" type="email"></label>
+        <label>PayPal email
+          <input name="paypal_email" type="email"></label>
+        <label>Card CVV / security code (blank = keep existing)
+          <input name="card_cvv" type="password" inputmode="numeric"
+                 autocomplete="off"></label>
+        <label>PayPal password (blank = keep existing)
+          <input name="paypal_password" type="password"
+                 autocomplete="new-password"></label>
+        <label>Gmail app password (blank = keep existing)
+          <input name="imap_app_password" type="password"
+                 autocomplete="new-password"></label>
+        <button type="submit">Save account</button>
+        <button type="button" id="edit-account-cancel">Cancel</button>
+        <p class="msg" id="edit-account-msg"></p>
+      </form>
+      <table>
+        <thead><tr><th>ID</th><th>Email</th><th>Group</th><th>Status</th><th>Session</th><th>Login</th><th>Actions</th></tr></thead>
+        <tbody id="accounts"><tr><td colspan="7">No accounts yet</td></tr></tbody>
+      </table>
+    </div>
+    <div class="panel">
+      <h2>Products</h2>
+      <table>
+        <thead><tr><th>ID</th><th>Title / URL</th><th>SKU</th><th>Max $</th><th>Qty</th><th></th></tr></thead>
+        <tbody id="products"><tr><td colspan="6">No products yet</td></tr></tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="panel">
+    <h2>Import session cookies (login without password)</h2>
+    <p class="hint">
+      Sign in to bestbuy.com in your own browser, export its cookies
+      (e.g. the Cookie-Editor extension → Export → JSON), and paste them
+      here. Cookies are full account credentials — they are stored
+      encrypted on this machine only; never share them in chat or email.
+      After importing, run <strong>Test login</strong> on the account to
+      verify the session still works.
+    </p>
+    <form id="session-import-form">
+      <label>Account
+        <select name="account_id" id="session-account" required></select>
+      </label>
+      <label>Cookies (JSON, cookies.txt, or Cookie header)
+        <textarea name="text" rows="5" required
+          placeholder='[{"name":"...","value":"...","domain":".bestbuy.com"}]'></textarea>
+      </label>
+      <button type="submit">Import session</button>
+      <p class="msg" id="session-import-msg"></p>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Create task</h2>
+    <form id="task-form" class="inline">
+      <label>Product
+        <select name="product_id" id="task-product" required></select>
+      </label>
+      <label>Account
+        <select name="account_id" id="task-account" required></select>
+      </label>
+      <label>Payment
+        <select name="payment_method">
+          <option value="card" selected>Card (saved)</option>
+          <option value="paypal">PayPal</option>
+        </select>
+      </label>
+      <label class="check">
+        <input name="dry_run" type="checkbox" checked> Dry-run (no purchase)
+      </label>
+      <button type="submit">Create task</button>
+      <p class="msg" id="task-msg"></p>
+    </form>
+  </section>
+
+  <section class="panel">
+    <h2>Run a batch (many accounts)</h2>
+    <p class="hint">
+      One task per active account in the chosen group, all for the same
+      product. Accounts that already ordered this product successfully are
+      skipped. Accounts run as tabs (one isolated tab per account,
+      10 or 20 at a time; the rest queue). Dry-run is on by default —
+      nothing is bought. Turn it off only for a real purchase run.
+    </p>
+    <form id="batch-form" class="inline">
+      <label>Product
+        <select name="product_id" id="batch-product" required></select>
+      </label>
+      <label>Account group
+        <select name="group_name" id="batch-group"></select>
+      </label>
+      <label>Tabs open at once
+        <select name="tab_preset" id="batch-tab-preset">
+          <option value="10" selected>10 tabs</option>
+          <option value="20">20 tabs</option>
+          <option value="custom">Custom (1–20)</option>
+        </select>
+      </label>
+      <label id="batch-tab-custom-wrap" hidden>Custom tabs
+        <input name="tab_count_custom" type="number" min="1" max="20"
+               value="10">
+      </label>
+      <label class="check">
+        <input name="dry_run" type="checkbox" checked> Dry-run (no purchase)
+      </label>
+      <button type="submit">Start batch</button>
+      <p class="msg" id="batch-msg"></p>
+    </form>
+    <p class="hint" id="batch-status"></p>
+  </section>
+
+  <section>
+    <h2>Tasks</h2>
+    <table>
+      <thead><tr><th>ID</th><th>Product</th><th>Account</th><th>State</th><th>Dry-run</th><th>Created</th><th></th></tr></thead>
+      <tbody id="tasks"><tr><td colspan="7">No tasks yet</td></tr></tbody>
+    </table>
+  </section>
+
+  <section>
+    <h2>Recent events</h2>
+    <pre id="events">—</pre>
+  </section>
+
+  <section>
+    <h2>Server log</h2>
+    <button id="clear-logs" type="button">Clear old logs</button>
+    <pre id="server-log">—</pre>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

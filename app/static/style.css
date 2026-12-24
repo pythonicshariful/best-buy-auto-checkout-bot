@@ -1,0 +1,86 @@
+/* Best Buy Bot dashboard - ui-ux-pro-max design system
+   Dark Mode (OLED), density 8: bg #020617, card #0E1223,
+   accent green #16A34A, destructive #DC2626, border #334155.
+   Buttons min 40px, labelled, colour = meaning. */
+@import url('https://fonts.googleapis.com/css2?family=Fira+Code:wght@400;500;600&family=Fira+Sans:wght@400;500;600;700&display=swap');
+:root { color-scheme: dark; --bg:#020617; --card:#0E1223; --muted:#1A1E2F;
+  --fg:#F8FAFC; --muted-fg:#94A3B8; --border:#334155; --accent:#16A34A;
+  --blue:#2563EB; --red:#DC2626; --amber:#D97706;
+  font-family:"Fira Sans",-apple-system,system-ui,sans-serif; }
+* { box-sizing:border-box; }
+body { margin:0 auto; max-width:1180px; padding:24px 20px 48px;
+  background:var(--bg); color:var(--fg); font-size:15px; line-height:1.5; }
+header { display:flex; align-items:center; gap:14px; padding-bottom:16px;
+  border-bottom:1px solid var(--border); }
+header h1 { margin:0; font-size:24px; font-weight:700; letter-spacing:-.02em; }
+.badge { padding:4px 12px; border:1px solid var(--border); border-radius:999px;
+  font-size:13px; color:var(--muted-fg); background:var(--muted); }
+button { font:inherit; font-weight:600; cursor:pointer; border-radius:10px;
+  min-height:40px; padding:8px 16px; border:1px solid transparent;
+  transition:filter .15s; }
+button:hover { filter:brightness(1.15); }
+button:focus-visible { outline:3px solid #fff; outline-offset:2px; }
+button:disabled { opacity:.5; cursor:wait; }
+button[type=submit] { background:var(--accent); color:#fff; width:100%;
+  margin-top:6px; }
+.danger { margin-left:auto; background:var(--red); color:#fff; }
+td.actions { white-space:normal; min-width:230px; }
+td.actions button { min-height:38px; padding:7px 16px; margin-right:8px;
+  font-size:14px; }
+button.delete { background:var(--red); color:#fff; }
+button[data-edit-account], button.edit { background:var(--blue); color:#fff; }
+button.test-login { background:transparent; color:#60A5FA;
+  border-color:var(--blue); white-space:nowrap; }
+button.run-task { background:var(--accent); color:#fff; white-space:nowrap; }
+button.launch, button[data-launch-profile] { background:var(--amber);
+  color:#fff; }
+.cards { display:grid; gap:14px; margin:20px 0;
+  grid-template-columns:repeat(auto-fit,minmax(150px,1fr)); }
+.card { background:var(--card); border:1px solid var(--border);
+  border-radius:14px; padding:16px; }
+.card .value { font-size:30px; font-weight:700;
+  font-family:"Fira Code",monospace; }
+.card .label { color:var(--muted-fg); font-size:13px;
+  text-transform:uppercase; letter-spacing:.06em; }
+.grid { display:grid; gap:16px; margin:20px 0;
+  grid-template-columns:repeat(auto-fit,minmax(340px,1fr)); }
+.panel, section { overflow-x:auto; background:var(--card); border:1px solid var(--border);
+  border-radius:14px; padding:18px; margin-bottom:16px; }
+.panel h2, section > h2 { margin:0 0 14px; font-size:17px; }
+form label { display:block; font-size:13.5px; font-weight:500;
+  color:var(--muted-fg); margin-bottom:12px; }
+form input, form textarea, form select { display:block; width:100%;
+  margin-top:5px; padding:10px 12px; font-size:15px;
+  border:1px solid var(--border); border-radius:10px;
+  background:var(--bg); color:var(--fg); }
+form input:focus, form textarea:focus, form select:focus {
+  outline:2px solid var(--blue); border-color:var(--blue); }
+form .row { display:grid; grid-template-columns:1fr 1fr 70px; gap:10px; }
+form.inline { display:flex; flex-wrap:wrap; gap:12px; align-items:end; }
+form.inline label { flex:1 1 200px; margin-bottom:0; }
+form.inline label.check { flex:0 0 auto; display:flex; align-items:center;
+  gap:8px; padding-bottom:12px; color:var(--fg); }
+form.inline label.check input { width:20px; height:20px; margin:0;
+  accent-color:var(--accent); }
+details { margin-top:14px; }
+summary { cursor:pointer; font-size:14px; padding:8px 0; color:#60A5FA;
+  font-weight:600; }
+.msg { font-size:14px; min-height:20px; margin:10px 0 0; }
+.msg.ok { color:#4ADE80; } .msg.err { color:#F87171; }
+.warning { border:1px solid var(--red); background:#2A0E12;
+  border-radius:14px; padding:14px 16px; font-size:14.5px; }
+.hint { font-size:13.5px; color:var(--muted-fg); line-height:1.5; }
+table { width:100%; border-collapse:collapse; }
+th { text-align:left; padding:10px; font-size:12.5px;
+  text-transform:uppercase; letter-spacing:.05em; color:var(--muted-fg);
+  border-bottom:2px solid var(--border); }
+td { text-align:left; padding:10px; font-size:14.5px;
+  border-bottom:1px solid #1E293B; vertical-align:middle; }
+tbody tr:hover { background:#111827; }
+td a { color:#60A5FA; word-break:break-all; }
+pre { background:#000; border:1px solid var(--border); border-radius:14px;
+  padding:14px; overflow-x:auto; font-family:"Fira Code",monospace;
+  font-size:12.5px; line-height:1.6; color:#A5F3FC; }
+@media (max-width:640px) { body{padding:14px 10px 32px;}
+  td.actions button{margin-bottom:6px;} table{display:block;overflow-x:auto;} }
+@media (prefers-reduced-motion:reduce) { button{transition:none;} }

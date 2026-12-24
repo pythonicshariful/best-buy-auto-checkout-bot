@@ -1,0 +1,6 @@
+fastapi>=0.115
+uvicorn>=0.30
+pydantic>=2.9
+cryptography>=43
+playwright>=1.47
+patchright>=1.47
