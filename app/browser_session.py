@@ -656,6 +656,79 @@ class BrowserSession:
         except Exception:
             return False
 
+    async def pick_store_js(self,
+                            store_name: str | None = None) -> dict | None:
+        """Pick a pickup store in an open store drawer.
+
+        Product-page drawer (live HTML 2026-12-26): .sam-show
+        blocks, .sam-store-name, button[data-store-id] 'Pick up
+        here', availability text ('Available today' /
+        'Order now, pick up on ...'). Checkout drawer uses
+        similar rows with Select/Pick-up buttons and can mark a
+        store 'Unavailable for pickup' — never pick those.
+        Preference: named store, then 'Available today', then
+        first selectable. Returns {name, store_id} or None."""
+        assert self.page is not None
+        try:
+            return await self.page.evaluate(
+                """(storeName) => {
+                  const norm = s => (s || '').trim().toLowerCase();
+                  const wanted = norm(storeName);
+                  const candidates = [];
+                  // Product-page SAM drawer.
+                  document.querySelectorAll('.sam-show').forEach(
+                    block => {
+                      const btn = block.querySelector(
+                        'button[data-store-id]');
+                      if (!btn) return;
+                      const nameEl = block.querySelector(
+                        '.sam-store-name');
+                      const text = norm(block.innerText);
+                      candidates.push({
+                        btn,
+                        name: nameEl ? nameEl.innerText.trim() : '',
+                        store_id: btn.getAttribute('data-store-id'),
+                        unavailable: text.includes('unavailable'),
+                        today: text.includes('available today'),
+                      });
+                    });
+                  // Checkout drawer / generic rows.
+                  if (!candidates.length) {
+                    document.querySelectorAll('button').forEach(
+                      btn => {
+                        const label = norm(btn.innerText);
+                        if (!['pick up here', 'select this store',
+                              'make this my store', 'use this store',
+                              'select'].includes(label)) return;
+                        let row = btn;
+                        for (let i = 0; i < 6 && row.parentElement;
+                             i++) {
+                          row = row.parentElement;
+                          if (norm(row.innerText).length > 40) break;
+                        }
+                        const text = norm(row.innerText);
+                        candidates.push({
+                          btn, name: '', store_id: null,
+                          unavailable: text.includes('unavailable'),
+                          today: text.includes('available today')
+                            || text.includes('ready today'),
+                        });
+                      });
+                  }
+                  const usable = candidates.filter(c => !c.unavailable);
+                  if (!usable.length) return null;
+                  let pick = wanted && usable.find(
+                    c => norm(c.name).includes(wanted));
+                  if (!pick) pick = usable.find(c => c.today);
+                  if (!pick) pick = usable[0];
+                  pick.btn.scrollIntoView({block: 'center'});
+                  pick.btn.click();
+                  return {name: pick.name,
+                          store_id: pick.store_id};
+                }""", store_name)
+        except Exception:
+            return None
+
     async def fill_first(self, selectors: list[str], value: str) -> bool:
         assert self.page is not None
         for selector in selectors:

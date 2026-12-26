@@ -191,7 +191,10 @@ STORE_SEARCH_NAMES = [r"^check other stores$",
 STORE_ZIP_LABELS = ["Zip or City, State"]
 # Per-store select button: UNVERIFIED (store rows never rendered
 # during capture). No matching row -> NEEDS_MANUAL, never guess.
-STORE_SELECT_NAMES = [r"select this store", r"make this my store",
+# Live 2026-12-26 product drawer: button[data-store-id]
+# 'Pick up here' inside .sam-show (see pick_store_js).
+STORE_SELECT_NAMES = [r"^pick up here$", r"select this store",
+                      r"make this my store",
                       r"use this store", r"^select$"]
 CONTINUE_NAMES = [r"continue to payment", r"continue to review",
                   r"^continue$", r"review (your )?order"]
@@ -247,7 +250,7 @@ GUEST_FIELD_CSS = {
                  "input[autocomplete='cc-csc']"],
     "card_name": ["input[autocomplete='cc-name']",
                   "input[name*='name-on-card' i]"],
-    "pickup_zip": ["input[name*='zip' i]", "input[placeholder*='ZIP' i]",
+    "pickup_zip": ["#sam-input", "input[name*='zip' i]", "input[placeholder*='ZIP' i]",
                    "input[autocomplete='postal-code']"],
 }
 

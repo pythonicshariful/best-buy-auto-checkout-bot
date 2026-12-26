@@ -1011,30 +1011,41 @@ class CheckoutWorker:
                     [r"^go!$", r"^search$", r"find stores",
                      r"check availability"])
                 await asyncio.sleep(2)
-        text = await self.session.page_text()
-        if store:
+        # Full store workflow (live drawer HTML 2026-12-26):
+        # JS-pick an available store ('Pick up here'
+        # button[data-store-id] in .sam-show on the product
+        # page; Select/Pick-up rows at checkout), preferring
+        # the named store, then 'Available today', never an
+        # 'Unavailable for pickup' row. Retry while the drawer
+        # renders, then verify it closed.
+        picked_info = None
+        for _ in range(4):
+            picked_info = await self.session.pick_store_js(store)
+            if picked_info:
+                break
+            await asyncio.sleep(2)
+        picked = bool(picked_info)
+        if not picked and store:
             picked = await self.session.click_label_patterns(
                 [store.replace(" ", r"\s+")])
-            if not picked:
-                picked = await self.session.click_by_names(
-                    STORE_SELECT_NAMES)
-            if not picked and required:
-                raise NeedsManual(
-                    f"pickup store {store!r} not found/selectable "
-                    f"for ZIP {zip_code} (selector not "
-                    "live-verified); human needed")
-        else:
+        if not picked:
             picked = await self.session.click_by_names(
                 STORE_SELECT_NAMES)
-            if not picked and opened and required:
+        if not picked:
+            if required and (opened or store):
                 raise NeedsManual(
-                    f"no selectable pickup store for ZIP {zip_code} "
-                    "(selector not live-verified); human needed")
-        if picked:
-            await asyncio.sleep(1.5)
-            self.db.log_event(
-                task["id"], None,
-                f"pickup store selected (ZIP {zip_code or '-'})")
+                    f"no selectable pickup store for ZIP "
+                    f"{zip_code} (all shown stores unavailable "
+                    "or drawer did not render); human needed")
+            return
+        await asyncio.sleep(2)
+        await self._fail_if_manual(task)
+        name = (picked_info or {}).get("name") or store or "-"
+        store_id = (picked_info or {}).get("store_id") or "-"
+        self.db.log_event(
+            task["id"], None,
+            f"pickup store selected: {name} "
+            f"(store_id={store_id}, ZIP {zip_code or '-'})")
 
     # -- guest checkout ------------------------------------------------
     def _guest_details(self, task: dict) -> dict:
