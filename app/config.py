@@ -30,7 +30,10 @@ class Settings:
     master_key: str | None = None
     # Optional local API token; when set, dashboard API requires it.
     api_token: str | None = None
-    headless: bool = True
+    # Headed by default (operator 2026-12-26): the Chrome window
+    # opens visibly so he can watch/guide the bot. Set
+    # BOT_HEADLESS=1 only on a server with no display.
+    headless: bool = False
     # "chrome" uses the installed Google Chrome (far less likely
     # to be stalled by bot protection than bundled Chromium);
     # empty string forces Playwright's bundled Chromium.
@@ -69,7 +72,7 @@ class Settings:
             dry_run_default=os.getenv("BOT_DRY_RUN", "1") not in ("0", "false", "False"),
             master_key=os.getenv("BOT_MASTER_KEY") or None,
             api_token=os.getenv("BOT_API_TOKEN") or None,
-            headless=os.getenv("BOT_HEADLESS", "1") not in ("0", "false", "False"),
+            headless=os.getenv("BOT_HEADLESS", "0") not in ("0", "false", "False"),
             browser_channel=os.getenv("BOT_BROWSER_CHANNEL", "chrome"),
             require_proxy=os.getenv("BOT_REQUIRE_PROXY", "0") in ("1", "true", "True"),
             step_timeout_seconds=int(os.getenv("BOT_STEP_TIMEOUT", "30")),

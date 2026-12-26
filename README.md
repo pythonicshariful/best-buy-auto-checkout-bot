@@ -57,6 +57,9 @@ No stock monitoring: a checkout starts when your site calls the API.
 > for a free profile) plus a navigation recovery ladder (direct →
 > homepage reload + direct → homepage search click-through →
 > long-timeout direct), each attempt logged. Live retest pending.
+>
+> The bot Chrome opens **visibly by default** (headed). Set
+> `BOT_HEADLESS=1` in `.env` only on a server with no display.
 
 ## Install (server)
 
