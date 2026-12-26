@@ -49,6 +49,13 @@ class Settings:
     # (live 2026-12-17, 11 dry-runs). Empty = launch our own browser.
     cdp_url: str | None = None
     checkout_probe: bool = False
+    # Reusable on-disk Chrome profiles for guest checkout. A fresh
+    # ephemeral profile is what Best Buy stalls on product pages
+    # (live 2026-12-26: homepage ok, product goto 20s timeout x3);
+    # aged profiles that keep their bot-protection cookies load.
+    # Guest tasks beyond this count wait for a free profile.
+    # 0 = old ephemeral behaviour.
+    guest_profiles: int = 4
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -71,4 +78,5 @@ class Settings:
                 "BOT_SIGNIN_URL", "https://www.bestbuy.com/identity/signin"),
             cdp_url=os.getenv("BOT_CDP_URL") or None,
             checkout_probe=os.getenv("BOT_CHECKOUT_PROBE") == "1",
+            guest_profiles=int(os.getenv("BOT_GUEST_PROFILES", "4")),
         )

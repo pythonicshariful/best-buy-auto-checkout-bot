@@ -257,20 +257,22 @@ class BrowserSession:
         if self.context:
             await self.context.clear_cookies()
 
-    async def goto(self, url: str, retry_delay: float = 2.0) -> None:
+    async def goto(self, url: str, retry_delay: float = 2.0,
+                   attempts: int = 3,
+                   timeout_ms: int = 20_000) -> None:
         assert self.page is not None
         url = clean_url(url)
         # The edge sometimes resets the first navigation; a short
         # retry usually lands. Only connection-level errors retry —
         # a page that loads (even a block page) is the caller's call.
         last_exc: Exception | None = None
-        for attempt in range(3):
+        for attempt in range(max(1, attempts)):
             try:
                 # "commit", not "domcontentloaded": the edge can hold
                 # the document open indefinitely (30s timeout seen
                 # live 2026-12-17) even though the page is usable.
                 await self.page.goto(url, wait_until="commit",
-                                     timeout=20_000)
+                                     timeout=timeout_ms)
                 try:
                     await self.page.wait_for_load_state(
                         "domcontentloaded", timeout=10_000)
@@ -283,7 +285,19 @@ class BrowserSession:
                         "ERR_HTTP2", "ERR_CONNECTION", "ERR_NETWORK",
                         "ERR_TIMED_OUT", "net::", "Timeout")):
                     raise
-                await asyncio.sleep(retry_delay * (attempt + 1))
+                if attempt + 1 < attempts:
+                    # A timed-out goto can leave a stalled navigation
+                    # pending; the next goto then queues behind it
+                    # and times out the same way (live 2026-12-26,
+                    # product page x3). Park on about:blank first
+                    # to cancel it before retrying.
+                    try:
+                        await self.page.goto(
+                            "about:blank", wait_until="commit",
+                            timeout=5_000)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(retry_delay * (attempt + 1))
         assert last_exc is not None
         raise last_exc
 

@@ -82,6 +82,26 @@ def is_guest_task(task: dict) -> bool:
     return (task.get("checkout_mode") or "account") == "guest"
 
 
+# Guest profile pool: one lock per reusable on-disk profile slot,
+# keyed by (profiles dir, slot). Guest checkout used to run in a
+# fresh ephemeral context every task; Best Buy stalls product-page
+# navigation for brand-new profiles (live 2026-12-26: homepage
+# warm-up ok, product goto timed out 20s on all 3 retries), while
+# aged profiles carrying bot-protection cookies load. The pool
+# keeps a few guest profiles alive across tasks; a slot is held
+# for the whole task so two Chromes never share one profile dir.
+_GUEST_PROFILE_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
+
+
+def _guest_profile_lock(base: Path, slot: int) -> asyncio.Lock:
+    key = (str(base), slot)
+    lock = _GUEST_PROFILE_LOCKS.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _GUEST_PROFILE_LOCKS[key] = lock
+    return lock
+
+
 class CheckoutWorker:
     def __init__(self, db: Database, settings: Settings | None = None,
                  box: SecretBox | None = None,
@@ -101,6 +121,7 @@ class CheckoutWorker:
         # (persistent profile / CDP attach), unchanged.
         self.tab_pool = tab_pool
         self.session: BrowserSession | None = None
+        self._guest_lock: asyncio.Lock | None = None
         self._proxy: Proxy | None = None
         self._task_started_at = datetime.now(timezone.utc)
 
@@ -130,6 +151,147 @@ class CheckoutWorker:
                 host=full["host"], port=full["port"],
                 username=full["username"], password=password))
 
+    async def _acquire_guest_profile(self, task: dict) -> Path | None:
+        """Take a free reusable guest profile slot, waiting if all
+        are busy. Returns None when the pool is disabled."""
+        count = int(getattr(self.settings, "guest_profiles", 4) or 0)
+        if count <= 0:
+            return None
+        base = self.settings.db_path.parent / "profiles"
+        for slot in range(1, count + 1):
+            lock = _guest_profile_lock(base, slot)
+            if not lock.locked():
+                await lock.acquire()
+                self._guest_lock = lock
+                return base / f"guest-{slot}"
+        self.db.log_event(
+            task["id"], None,
+            f"all {count} guest profiles busy; waiting for one")
+        lock = _guest_profile_lock(base, 1)
+        await lock.acquire()
+        self._guest_lock = lock
+        return base / "guest-1"
+
+    def _release_guest_profile(self) -> None:
+        if self._guest_lock is not None:
+            if self._guest_lock.locked():
+                self._guest_lock.release()
+            self._guest_lock = None
+
+    async def _goto_product(self, task: dict, product: dict) -> None:
+        """Navigate to the product page with recovery.
+
+        Direct goto stalls intermittently even after a good
+        homepage warm-up (live 2026-12-26: 20s commit timeout on
+        every retry). Recovery ladder, each step logged:
+        direct -> homepage reload + direct -> homepage search
+        click-through -> direct with a longer timeout.
+        Fixture (file:) URLs keep the plain single goto."""
+        assert self.session is not None
+        url = product["url"]
+        if not url.startswith("http"):
+            await self.session.goto(url)
+            return
+        last_exc: Exception | None = None
+        plan = ["direct", "home+direct", "search", "direct-long"]
+        for attempt, method in enumerate(plan, start=1):
+            try:
+                if method == "direct":
+                    await self.session.goto(url, attempts=1)
+                elif method == "home+direct":
+                    await self.session.goto(
+                        "https://www.bestbuy.com/", attempts=1)
+                    await asyncio.sleep(3)
+                    await self.session.goto(url, attempts=1)
+                elif method == "search":
+                    if not await self._search_click_through(
+                            task, product):
+                        # Ordinary ladder failure, not terminal:
+                        # the long-timeout attempt still runs.
+                        raise TimeoutError(
+                            "search click-through found no "
+                            "product link")
+                else:  # direct-long
+                    await self.session.goto(
+                        url, attempts=1, timeout_ms=45_000)
+                self.db.log_event(
+                    task["id"], None,
+                    f"product page loaded attempt {attempt} "
+                    f"via {method} url={self.session.page.url}")
+                return
+            except NeedsManual:
+                raise
+            except Exception as exc:
+                last_exc = exc
+                self.db.log_event(
+                    task["id"], None,
+                    f"product nav attempt {attempt} ({method}) "
+                    f"failed: {type(exc).__name__}: "
+                    f"{str(exc)[:160]}")
+                await asyncio.sleep(2)
+        raise NeedsManual(
+            "product page would not load after direct, homepage "
+            "reload, search click-through and long-timeout "
+            f"attempts; last error: {last_exc}")
+
+    async def _search_click_through(self, task: dict,
+                                    product: dict) -> bool:
+        """Homepage -> search the SKU -> click the product result.
+        Click-through navigation is treated differently by the
+        edge than a cold direct goto."""
+        assert self.session is not None and self.session.page
+        sku = str(product.get("sku") or "").strip()
+        if not sku:
+            return False
+        page = self.session.page
+        await self.session.goto("https://www.bestbuy.com/",
+                                attempts=1)
+        await asyncio.sleep(2)
+        # Header search can be collapsed behind a trigger.
+        await self.session.click_by_names(
+            [r"^search$"], timeout_ms=2_000)
+        filled = False
+        for selector in ("#gh-search-input",
+                         "input[type='search']",
+                         "input[placeholder*='Search' i]",
+                         "[data-testid='search-input']"):
+            try:
+                loc = page.locator(selector).first
+                if await loc.count() and await loc.is_visible():
+                    await loc.click(timeout=3_000)
+                    await loc.fill(sku)
+                    filled = True
+                    break
+            except Exception:
+                continue
+        if not filled:
+            self.db.log_event(task["id"], None,
+                              "search click-through: no search box")
+            return False
+        await page.keyboard.press("Enter")
+        await asyncio.sleep(4)
+        for selector in (f"a[href*='/{sku}.p']",
+                         f"a[href*='{sku}']"):
+            try:
+                loc = page.locator(selector).first
+                if await loc.count() and await loc.is_visible():
+                    await loc.click(timeout=10_000)
+                    try:
+                        await page.wait_for_load_state(
+                            "domcontentloaded", timeout=15_000)
+                    except Exception:
+                        pass
+                    await asyncio.sleep(2)
+                    return sku in page.url or sku in (
+                        await self.session.page_text())
+            except Exception:
+                continue
+        self.db.log_event(
+            task["id"], None,
+            f"search click-through: no result link for SKU {sku} "
+            f"url={page.url}")
+        return False
+
     async def restore_session(self, task: dict) -> None:
         storage_state = None
         if self.box and task.get("account_id"):
@@ -145,18 +307,28 @@ class CheckoutWorker:
                 f"({self.tab_pool.open_tabs}/{self.tab_pool.max_tabs} "
                 "tabs open); account cookies + per-tab proxy applied")
         elif is_guest_task(task):
-            # Guest: fresh ephemeral context, never an account
-            # profile and never CDP attach (that profile may be
-            # signed in, which would turn this into account
-            # checkout). Cookies die with the task.
+            # Guest: never an account profile and never CDP attach
+            # (that profile may be signed in, which would turn this
+            # into account checkout). But NOT ephemeral any more:
+            # a brand-new profile is exactly what Best Buy stalls
+            # on product pages (live 2026-12-26). Reuse an aged
+            # guest profile from the pool instead; it never signs
+            # in, so it stays a guest profile, and its cookies are
+            # what let product pages load.
+            guest_dir = await self._acquire_guest_profile(task)
             self.session = BrowserSession(
                 headless=self.settings.headless,
                 proxy=self._proxy.playwright_dict() if self._proxy else None,
                 default_timeout_ms=self.settings.step_timeout_seconds * 1000,
                 channel=self.settings.browser_channel,
-                user_data_dir=None, cdp_url=None)
-            self.db.log_event(task["id"], None,
-                              "guest checkout: ephemeral browser context")
+                user_data_dir=str(guest_dir) if guest_dir else None,
+                cdp_url=None)
+            self.db.log_event(
+                task["id"], None,
+                f"guest checkout: reusable guest profile {guest_dir}"
+                if guest_dir else
+                "guest checkout: ephemeral browser context "
+                "(BOT_GUEST_PROFILES=0)")
         else:
             # One Chrome profile per account, always
             # (operator 2026-12-23): auto-create + launch
@@ -243,9 +415,28 @@ class CheckoutWorker:
             except Exception as exc:
                 self.db.log_event(task["id"], None,
                                   f"homepage warm-up failed: {exc}")
-            # No search: homepage warm-up, then straight to the
-            # product page (operator's call, 2026-12-18). Login comes
-            # from the dashboard-imported cookies in the vault, which
+            # Guest profiles are reused and must stay signed out:
+            # a "Hi," greeting would turn this into account
+            # checkout. It should never happen (guest flow never
+            # signs in); if it does, drop cookies and re-warm.
+            if is_guest_task(task):
+                try:
+                    if "Hi," in await self.session.page_text():
+                        self.db.log_event(
+                            task["id"], None,
+                            "guest profile was signed in; clearing "
+                            "cookies to stay guest")
+                        await self.session.clear_cookies()
+                        await self.session.goto(
+                            "https://www.bestbuy.com/", attempts=1)
+                        await asyncio.sleep(3)
+                except Exception as exc:
+                    self.db.log_event(
+                        task["id"], None,
+                        f"guest signed-in check failed: {exc}")
+            # Homepage warm-up, then the product page via the
+            # recovery ladder in _goto_product. Login comes from
+            # the dashboard-imported cookies in the vault, which
             # BrowserSession applies to the profile at start.
         # Signed-out profile (new account profile):
         # log in as task account before product page
@@ -265,7 +456,7 @@ class CheckoutWorker:
             except Exception as exc:
                 self.db.log_event(task["id"], None,
                                   f"profile login failed: {exc}")
-        await self.session.goto(product["url"])
+        await self._goto_product(task, product)
         await self._fail_if_manual(task)
 
     async def login_check(self, task: dict) -> bool:
@@ -412,11 +603,14 @@ class CheckoutWorker:
                     await asyncio.sleep(1.5)
                 self.db.log_event(task["id"], None,
                                   "cart cleared before add")
-                await self.session.goto(product["url"])
-                await asyncio.sleep(2)
             except Exception as exc:
                 self.db.log_event(task["id"], None,
                                   f"cart clear skipped: {exc}")
+            # Back to the product page through the same recovery
+            # ladder; a stall here must not be swallowed as a
+            # skipped cart-clear (live 2026-12-26).
+            await self._goto_product(task, product)
+            await asyncio.sleep(2)
         kind = await self.session.kind()
         if kind is PageKind.QUEUE:
             await self.wait_queue(task)
@@ -1378,6 +1572,7 @@ class CheckoutWorker:
                     pass
             await self.session.close()
             self.session = None
+        self._release_guest_profile()
         if self._proxy:
             self.proxy_manager.release(self._proxy, failed=failed)
             self._proxy = None

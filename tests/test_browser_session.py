@@ -13,8 +13,12 @@ class FakePage:
     def __init__(self, failures):
         self.failures = failures
         self.calls = 0
+        self.urls = []
 
     async def goto(self, url, wait_until=None, timeout=None):
+        self.urls.append(url)
+        if url == "about:blank":
+            return  # navigation reset between retries
         self.calls += 1
         if self.calls <= self.failures:
             raise Exception(
@@ -37,6 +41,9 @@ def test_goto_gives_up_after_retries():
     with pytest.raises(Exception, match="ERR_HTTP2"):
         asyncio.run(session.goto("https://example.com", retry_delay=0))
     assert session.page.calls == 3
+    # Stalled navigation is cancelled via about:blank between
+    # retries, so the next goto does not queue behind it.
+    assert session.page.urls.count("about:blank") == 2
 
 
 class FakeClosable:

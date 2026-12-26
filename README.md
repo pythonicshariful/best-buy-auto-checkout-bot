@@ -49,6 +49,14 @@ No stock monitoring: a checkout starts when your site calls the API.
 > select button.
 > A real place-order has not yet been proven.
 > Always test with `dry_run: true` first (it is the default).
+>
+> Guest product-page stall (live 2026-12-26: homepage ok, product
+> goto 20s timeout on every retry with a fresh ephemeral profile)
+> is addressed by reusable guest profiles (`BOT_GUEST_PROFILES`,
+> default 4, under `data/profiles/guest-*`; extra guest tasks wait
+> for a free profile) plus a navigation recovery ladder (direct →
+> homepage reload + direct → homepage search click-through →
+> long-timeout direct), each attempt logged. Live retest pending.
 
 ## Install (server)
 
