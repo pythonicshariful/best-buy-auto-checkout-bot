@@ -1,6 +1,7 @@
 """Standalone login test for one stored account.
 
-Opens the Best Buy sign-in page in the bot's own browser context,
+Goes homepage -> Account -> Sign In (direct sign-in URL
+errors on Best Buy) in the bot's own browser context,
 fills the stored email/password, submits once, and reports what
 happened — success (session saved to the vault), 2FA required,
 captcha/security check, or still on the sign-in page. It never adds
@@ -78,10 +79,30 @@ async def test_login(db: Database, settings: Settings,
 
     try:
         await session.start()
-        await session.goto(settings.signin_url)
-        await asyncio.sleep(poll_delay)
-        kind = await session.kind()
-
+        # Homepage -> Account menu -> Sign In click.
+        # Direct /identity/signin gives Best Buy
+        # "something went wrong" on client Mac
+        # (2026-12-25, twice).
+        kind = PageKind.UNKNOWN
+        for _attempt in range(3):
+            await session.goto("https://www.bestbuy.com/")
+            await asyncio.sleep(4)
+            # Account button can be off-screen right;
+            # JS-click any Account/Sign-in element.
+            await session.human_click_by_name("Account Sign in")
+            await asyncio.sleep(2)
+            await session.human_click_by_name("Sign In")
+            await asyncio.sleep(poll_delay)
+            kind = await session.kind()
+            text = await session.page_text()
+            if kind is PageKind.SIGNIN:
+                break
+            if "something went wrong" in text.lower():
+                await session.click_by_names(
+                    [r"go back.*try again"], timeout_ms=5000)
+                await asyncio.sleep(3)
+                continue
+            break
         if kind is PageKind.MANUAL:
             return result(False, "manual_check",
                           "Best Buy showed a captcha/security check before "
@@ -104,15 +125,45 @@ async def test_login(db: Database, settings: Settings,
                           "no password is stored; import fresh cookies "
                           "or add the account with a password")
 
-        filled_email = await session.fill_first(
-            CSS_FALLBACKS["email"], account["email"])
+        # Best Buy sign-in is two-step: email -> Continue
+        # -> choose method -> password/OTP. Password field
+        # is NOT on first page (client Mac 2026-12-25).
+        filled_email = await session.fill_by_label(
+            "Phone number or email address", account["email"])
+        if not filled_email:
+            filled_email = await session.fill_first(
+                CSS_FALLBACKS["email"], account["email"])
+        if not filled_email:
+            return result(False, "form_not_recognised",
+                          "email field was not found; selectors "
+                          "may need updating")
+        clicked = await session.click_css(
+            ["button.cia-form__controls__submit",
+             "button[data-track='Sign In: Continue']"])
+        if not clicked:
+            clicked = await session.click_by_names(
+                [r"^continue$"], timeout_ms=5000)
+        await asyncio.sleep(3)
+        # Choose method: email code if IMAP, else password.
+        text = (await session.page_text()).lower()
+        if "choose a sign-in method" in text or \
+                "use password" in text:
+            await session.click_radio("Use password")
+            await asyncio.sleep(1)
+            await session.click_by_names(
+                [r"^continue$"], timeout_ms=5000)
+            await asyncio.sleep(3)
         filled_password = await session.fill_first(
             CSS_FALLBACKS["password"], password)
-        if not (filled_email and filled_password):
+        if not filled_password:
             return result(False, "form_not_recognised",
-                          "sign-in form fields were not found; selectors "
-                          "may need updating")
-        clicked = await session.click_by_names([r"sign in", r"log in"])
+                          "password field was not found after "
+                          "email step; selectors may need updating")
+        clicked = await session.click_css(
+            ["button.cia-form__controls__submit"])
+        if not clicked:
+            clicked = await session.click_by_names(
+                [r"sign in", r"log in", r"^continue$"])
         if not clicked:
             return result(False, "button_not_found",
                           "sign-in button was not found; selectors may "
@@ -131,6 +182,14 @@ async def test_login(db: Database, settings: Settings,
                               "Best Buy showed a captcha/security check "
                               "after sign-in; complete it manually once, "
                               "then test again")
+            # Optional Add Recovery Phone page = login succeeded.
+            if "recovery phone" in (
+                    await session.page_text()).lower():
+                await session.human_click_css(
+                    "button[data-track='Add Recovery Phone - "
+                    "Skip for now']")
+                await asyncio.sleep(2)
+                kind = await session.kind()
             if kind is not PageKind.SIGNIN:
                 state = await session.save_storage_state()
                 if state:

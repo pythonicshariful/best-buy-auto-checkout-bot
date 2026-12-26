@@ -322,6 +322,79 @@ class BrowserSession:
         except Exception:
             return None
 
+    async def dismiss_popups(self) -> None:
+        """Close promo/recovery popups that block header clicks
+        (live 2026-12-26: popup stopped the login flow)."""
+        assert self.page is not None
+        for sel in ("button[aria-label='Close']",
+                    "[data-testid='close-button']",
+                    "button.close"):
+            try:
+                loc = self.page.locator(sel).first
+                if await loc.count() and await loc.is_visible():
+                    await loc.click(timeout=2_000)
+            except Exception:
+                pass
+
+    async def human_click_css(self, selector: str) -> bool:
+        """Mouse-move in steps to the element, pause, press.
+        Best Buy ignores instant/programmatic clicks on the
+        Account menu and Continue button (live 2026-12-26)."""
+        assert self.page is not None
+        try:
+            loc = self.page.locator(selector).first
+            if not await loc.count():
+                return False
+            box = await loc.bounding_box()
+            if not box:
+                return False
+            await self.page.mouse.move(
+                box["x"] + box["width"] / 2,
+                box["y"] + box["height"] / 2, steps=12)
+            await asyncio.sleep(0.4)
+            await self.page.mouse.down()
+            await asyncio.sleep(0.1)
+            await self.page.mouse.up()
+            return True
+        except Exception:
+            return False
+
+    async def human_click_by_name(self, pattern: str) -> bool:
+        """human_click_css by accessible name / visible text."""
+        assert self.page is not None
+        import random
+        try:
+            await self.page.evaluate("window.scrollTo(0,0)")
+        except Exception:
+            pass
+        await asyncio.sleep(1)
+        loc = self.page.get_by_role(
+            "button", name=pattern, exact=False).first
+        if not await loc.count():
+            loc = self.page.locator("button, a").filter(
+                has_text=re.compile(pattern, re.IGNORECASE)).first
+        try:
+            if not (await loc.count() and await loc.is_visible()):
+                return False
+            box = await loc.bounding_box()
+            if not box:
+                await loc.click(timeout=5_000)
+                return True
+            x = box["x"] + box["width"] * random.uniform(0.35, 0.65)
+            y = box["y"] + box["height"] * random.uniform(0.35, 0.65)
+            await self.page.mouse.move(
+                x - random.uniform(120, 260),
+                y + random.uniform(40, 120), steps=8)
+            await asyncio.sleep(random.uniform(0.2, 0.5))
+            await self.page.mouse.move(x, y, steps=18)
+            await asyncio.sleep(random.uniform(0.25, 0.6))
+            await self.page.mouse.down()
+            await asyncio.sleep(random.uniform(0.06, 0.14))
+            await self.page.mouse.up()
+            return True
+        except Exception:
+            return False
+
     async def click_by_names(self, name_patterns: list[str],
                              timeout_ms: int = 10_000) -> bool:
         """Click the first visible button/link whose accessible name

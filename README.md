@@ -60,6 +60,13 @@ No stock monitoring: a checkout starts when your site calls the API.
 >
 > The bot Chrome opens **visibly by default** (headed). Set
 > `BOT_HEADLESS=1` in `.env` only on a server with no display.
+> Headed guest checkout launches its guest profile as a plain
+> Chrome process and attaches over CDP (ports 9331+), like the
+> account profiles — bot-launched Chrome stalls on product
+> pages even headed (live 2026-12-26). Account login goes
+> homepage → Account → Sign In with human clicks, recovery-phone
+> skip and a "Hi," confirmation, ported from the earlier Best
+> Buy bot where it was proven live; direct sign-in URL errors.
 
 ## Install (server)
 

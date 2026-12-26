@@ -101,14 +101,14 @@ def test_guest_profile_pool_slots_and_release(tmp_path):
     async def scenario():
         w1 = make_worker(tmp_path)
         w2 = make_worker(tmp_path)
-        d1 = await w1._acquire_guest_profile(TASK)
-        d2 = await w2._acquire_guest_profile(TASK)
+        d1, s1 = await w1._acquire_guest_profile(TASK)
+        d2, s2 = await w2._acquire_guest_profile(TASK)
         assert d1 is not None and d2 is not None
-        assert d1 != d2
+        assert d1 != d2 and s1 != s2
         assert d1.name.startswith("guest-")
         w1._release_guest_profile()
         w3 = make_worker(tmp_path)
-        d3 = await w3._acquire_guest_profile(TASK)
+        d3, s3 = await w3._acquire_guest_profile(TASK)
         assert d3 == d1  # freed slot is reused, profile ages
         w2._release_guest_profile()
         w3._release_guest_profile()

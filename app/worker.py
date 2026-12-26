@@ -151,9 +151,11 @@ class CheckoutWorker:
                 host=full["host"], port=full["port"],
                 username=full["username"], password=password))
 
-    async def _acquire_guest_profile(self, task: dict) -> Path | None:
+    async def _acquire_guest_profile(
+            self, task: dict) -> tuple[Path, int] | None:
         """Take a free reusable guest profile slot, waiting if all
-        are busy. Returns None when the pool is disabled."""
+        are busy. Returns (profile dir, slot), or None when the
+        pool is disabled."""
         count = int(getattr(self.settings, "guest_profiles", 4) or 0)
         if count <= 0:
             return None
@@ -163,14 +165,14 @@ class CheckoutWorker:
             if not lock.locked():
                 await lock.acquire()
                 self._guest_lock = lock
-                return base / f"guest-{slot}"
+                return base / f"guest-{slot}", slot
         self.db.log_event(
             task["id"], None,
             f"all {count} guest profiles busy; waiting for one")
         lock = _guest_profile_lock(base, 1)
         await lock.acquire()
         self._guest_lock = lock
-        return base / "guest-1"
+        return base / "guest-1", 1
 
     def _release_guest_profile(self) -> None:
         if self._guest_lock is not None:
@@ -307,28 +309,61 @@ class CheckoutWorker:
                 f"({self.tab_pool.open_tabs}/{self.tab_pool.max_tabs} "
                 "tabs open); account cookies + per-tab proxy applied")
         elif is_guest_task(task):
-            # Guest: never an account profile and never CDP attach
-            # (that profile may be signed in, which would turn this
-            # into account checkout). But NOT ephemeral any more:
-            # a brand-new profile is exactly what Best Buy stalls
-            # on product pages (live 2026-12-26). Reuse an aged
-            # guest profile from the pool instead; it never signs
-            # in, so it stays a guest profile, and its cookies are
-            # what let product pages load.
-            guest_dir = await self._acquire_guest_profile(task)
+            # Guest: never an account profile (that may be signed
+            # in, turning this into account checkout). A dedicated
+            # reusable guest profile instead, which never signs
+            # in. Headed (the default): launch that profile as a
+            # plain OS Chrome process and attach over CDP, exactly
+            # like account profiles — bot-launched Chrome stalls
+            # on Best Buy product pages even headed with an aged
+            # profile (live 2026-12-26, tasks #5/#6), while the
+            # hand-launched profile loads them. Headless servers
+            # (BOT_HEADLESS=1) keep the launched persistent
+            # context. The guest Chrome stays open between tasks.
+            acquired = await self._acquire_guest_profile(task)
+            guest_dir, slot = acquired if acquired else (None, 0)
+            cdp_url = None
+            if guest_dir and not self.settings.headless:
+                try:
+                    from .chrome_launch import launch_chrome
+                    proxy = None
+                    if self._proxy:
+                        proxy = {
+                            "host": self._proxy.host,
+                            "port": self._proxy.port,
+                            "username": self._proxy.username,
+                            "password": self._proxy.password,
+                            "scheme": self._proxy.scheme}
+                    result = launch_chrome(
+                        guest_dir, port=9330 + slot, proxy=proxy)
+                    cdp_url = result["cdp_url"]
+                    self.db.log_event(
+                        task["id"], None,
+                        f"guest checkout: hand-launched guest "
+                        f"Chrome profile {guest_dir} "
+                        f"port {9330 + slot} attach")
+                except Exception as exc:
+                    self.db.log_event(
+                        task["id"], None,
+                        f"guest Chrome launch failed ({exc}); "
+                        "falling back to launched profile")
             self.session = BrowserSession(
                 headless=self.settings.headless,
-                proxy=self._proxy.playwright_dict() if self._proxy else None,
+                proxy=(self._proxy.playwright_dict()
+                       if self._proxy and not cdp_url else None),
                 default_timeout_ms=self.settings.step_timeout_seconds * 1000,
                 channel=self.settings.browser_channel,
-                user_data_dir=str(guest_dir) if guest_dir else None,
-                cdp_url=None)
-            self.db.log_event(
-                task["id"], None,
-                f"guest checkout: reusable guest profile {guest_dir}"
-                if guest_dir else
-                "guest checkout: ephemeral browser context "
-                "(BOT_GUEST_PROFILES=0)")
+                user_data_dir=(str(guest_dir)
+                               if guest_dir and not cdp_url
+                               else None),
+                cdp_url=cdp_url)
+            if not cdp_url:
+                self.db.log_event(
+                    task["id"], None,
+                    f"guest checkout: reusable guest profile "
+                    f"{guest_dir}" if guest_dir else
+                    "guest checkout: ephemeral browser context "
+                    "(BOT_GUEST_PROFILES=0)")
         else:
             # One Chrome profile per account, always
             # (operator 2026-12-23): auto-create + launch
@@ -438,26 +473,97 @@ class CheckoutWorker:
             # recovery ladder in _goto_product. Login comes from
             # the dashboard-imported cookies in the vault, which
             # BrowserSession applies to the profile at start.
-        # Signed-out profile (new account profile):
-        # log in as task account before product page
-        # (operator 2026-12-23 selector account-menu).
+        # Account profile: make sure it is signed in before the
+        # product page, using the homepage Account -> Sign In
+        # flow ported from the earlier Best Buy bot where login
+        # was proven live (2026-12-26). Direct /identity/signin
+        # gives "Sorry, something went wrong" and never logs in.
+        # A failed login parks the task instead of silently
+        # continuing signed out.
         if product["url"].startswith("http") and not is_guest_task(task):
-            try:
-                text = await self.session.page_text()
-                if "Hi," not in text:
-                    self.db.log_event(
-                        task["id"], None,
-                        "profile signed out; logging in as "
-                        "task account")
-                    await self.session.goto(
-                        "https://www.bestbuy.com/identity/signin")
-                    await asyncio.sleep(2)
-                    await self.login_check(task)
-            except Exception as exc:
-                self.db.log_event(task["id"], None,
-                                  f"profile login failed: {exc}")
+            await self._ensure_logged_in(task)
         await self._goto_product(task, product)
         await self._fail_if_manual(task)
+
+    async def _ensure_logged_in(self, task: dict) -> bool:
+        """Homepage Account -> Sign In login (ported 2026-12-26).
+
+        Already signed in ("Hi, <name>" header, which can load
+        late) -> straight through. Signed out -> human-click
+        #account-menu-account-button, then
+        [data-testid=signInButton], retrying past header-load
+        misses and the "something went wrong" page, then
+        login_check (email -> Continue -> password/OTP), then
+        skip the optional Add Recovery Phone page. Login is
+        only confirmed by the Hi greeting or that recovery page;
+        anything else parks as NEEDS_MANUAL before the product.
+        """
+        assert self.session is not None and self.session.page
+        for _ in range(6):
+            text = await self.session.page_text()
+            if "Hi," in text:
+                self.db.log_event(
+                    task["id"], None,
+                    "already signed in (Hi greeting); "
+                    "skipping login")
+                return True
+            await asyncio.sleep(3)
+        self.db.log_event(
+            task["id"], None,
+            "profile signed out; logging in as task account")
+        for attempt in range(1, 11):
+            if attempt > 1:
+                await self.session.goto(
+                    "https://www.bestbuy.com/", attempts=1)
+                await asyncio.sleep(5)
+                if "Hi," in await self.session.page_text():
+                    return True
+            await self.session.dismiss_popups()
+            c1 = (await self.session.human_click_css(
+                      "#account-menu-account-button")
+                  or await self.session.human_click_by_name(
+                      "Account Sign in"))
+            self.db.log_event(
+                task["id"], None,
+                f"login attempt {attempt}: account click={c1} "
+                f"url={self.session.page.url}")
+            await asyncio.sleep(5)  # menu opens slowly
+            if "Hi," in await self.session.page_text():
+                return True
+            c2 = (await self.session.human_click_css(
+                      "[data-testid=signInButton]")
+                  or await self.session.human_click_by_name(
+                      "Sign In"))
+            self.db.log_event(
+                task["id"], None,
+                f"login attempt {attempt}: sign in click={c2} "
+                f"url={self.session.page.url} "
+                f"kind={await self.session.kind()}")
+            await asyncio.sleep(2)
+            text = (await self.session.page_text()).lower()
+            if "something went wrong" in text:
+                await self.session.click_by_names(
+                    [r"go back.*try again"], timeout_ms=5_000)
+                await asyncio.sleep(3)
+                continue
+            if c2:
+                break
+        await self.login_check(task)
+        # Optional Add Recovery Phone page = login succeeded;
+        # skip it and keep the session (live 2026-12-26).
+        await self.session.human_click_css(
+            "button[data-track='Add Recovery Phone - "
+            "Skip for now']")
+        await asyncio.sleep(2)
+        text = await self.session.page_text()
+        if "Hi," in text or "recovery phone" in text.lower():
+            self.db.log_event(task["id"], None,
+                              "login confirmed")
+            return True
+        self.db.log_event(
+            task["id"], None,
+            "login not confirmed; stopping before product")
+        raise NeedsManual("login not confirmed")
 
     async def login_check(self, task: dict) -> bool:
         """Email + password login, OTP via IMAP if asked.
@@ -484,11 +590,14 @@ class CheckoutWorker:
         if not filled:
             await self.session.fill_first(
                 CSS_FALLBACKS["email"], account["email"])
-        # Live Continue selector (operator 2026-12-22):
-        # button.cia-form__controls__submit
-        clicked = await self.session.click_css(
-            ["button.cia-form__controls__submit",
-             "button[data-track='Sign In: Continue']"])
+        # Live Continue selector (2026-12-22):
+        # button.cia-form__controls__submit. Human click first:
+        # programmatic clicks are ignored here (live 2026-12-26).
+        clicked = (await self.session.human_click_css(
+                       "button.cia-form__controls__submit")
+                   or await self.session.click_css(
+                       ["button.cia-form__controls__submit",
+                        "button[data-track='Sign In: Continue']"]))
         if not clicked:
             await self.session.click_by_names(
                 [r"^continue$", r"continue"], timeout_ms=3_000)
@@ -528,8 +637,10 @@ class CheckoutWorker:
                     chose = await self.session.click_radio(
                         "Use password")
                 if chose:
-                    await self.session.click_by_names(
-                        [r"^continue$"], timeout_ms=3_000)
+                    (await self.session.human_click_css(
+                         "button.cia-form__controls__submit")
+                     or await self.session.click_by_names(
+                         [r"^continue$"], timeout_ms=3_000))
                     await asyncio.sleep(2)
                     self.db.log_event(
                         task["id"], TaskState.LOGIN_CHECK,
@@ -539,7 +650,7 @@ class CheckoutWorker:
                     continue
                 raise NeedsManual("sign-in form not recognised")
             clicked = await self.session.click_by_names(
-                [r"^sign in$", r"sign in", r"log in", r"^continue$"])
+                ["Sign In", r"sign in", r"log in", r"^continue$"])
             if not clicked:
                 raise NeedsManual("sign-in button not found")
             await asyncio.sleep(2.5)
