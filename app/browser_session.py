@@ -221,13 +221,16 @@ class BrowserSession:
                     self._on_close = None
             return
         if self.cdp_url:
-            # Attached to the user's own Chrome: close only the tab
-            # we opened. Closing the context/browser would shut
-            # their browser and every tab in it.
-            # BOT_KEEP_TAB_OPEN=1: leave the checkout tab
-            # open so the user can inspect/guide selectors
-            # (asked 2026-12-22).
-            if self.page and os.getenv("BOT_KEEP_TAB_OPEN") != "1":
+            # Attached to a hand-launched Chrome profile. The
+            # checkout tab stays OPEN by default so the operator
+            # can see exactly where the bot stopped and guide
+            # selectors (asked 2026-12-26: "checkout page e giya
+            # close hoye geche, ami chai close na hok"). Set
+            # BOT_KEEP_TAB_OPEN=0 to close our tab at task end.
+            # Never close the context/browser: that is the
+            # profile's whole Chrome.
+            if self.page and os.getenv(
+                    "BOT_KEEP_TAB_OPEN", "1") == "0":
                 try:
                     await self.page.close()
                 except Exception:
@@ -608,6 +611,50 @@ class BrowserSession:
         except Exception:
             pass
         return False
+
+    async def fill_js(self, keywords: list[str],
+                      value: str) -> bool:
+        """Last-resort fill by input attributes via JS.
+
+        Guest checkout renders Contact info labels in page text
+        while the inputs are not label-associated / not visible
+        to Playwright (live 2026-12-26 task #7). Match inputs by
+        type/autocomplete/name/id/placeholder/aria-label, prefer
+        visible ones, set the value with the native setter so
+        React sees it, and verify it stuck."""
+        assert self.page is not None
+        try:
+            return bool(await self.page.evaluate(
+                """([keywords, value]) => {
+                  const inputs = [...document.querySelectorAll('input')];
+                  const score = (el) => {
+                    const hay = [el.type, el.autocomplete, el.name,
+                      el.id, el.placeholder,
+                      el.getAttribute('aria-label') || '']
+                      .join(' ').toLowerCase();
+                    return keywords.some(k => hay.includes(k));
+                  };
+                  const matches = inputs.filter(score);
+                  if (!matches.length) return false;
+                  const visible = matches.find(el => {
+                    const r = el.getBoundingClientRect();
+                    return r.width > 0 && r.height > 0;
+                  });
+                  const el = visible || matches[0];
+                  el.scrollIntoView({block: 'center'});
+                  el.focus();
+                  const setter = Object.getOwnPropertyDescriptor(
+                    window.HTMLInputElement.prototype, 'value').set;
+                  setter.call(el, value);
+                  el.dispatchEvent(new Event('input',
+                    {bubbles: true}));
+                  el.dispatchEvent(new Event('change',
+                    {bubbles: true}));
+                  el.blur();
+                  return el.value === value;
+                }""", [keywords, value]))
+        except Exception:
+            return False
 
     async def fill_first(self, selectors: list[str], value: str) -> bool:
         assert self.page is not None

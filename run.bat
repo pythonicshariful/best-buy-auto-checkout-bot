@@ -41,6 +41,7 @@ if not exist ".env" (
   >> .env echo BOT_PAYMENT_PARALLELISM=1
   >> .env echo BOT_DRY_RUN=1
   >> .env echo BOT_HEADLESS=0
+  >> .env echo BOT_KEEP_TAB_OPEN=1
   >> .env echo BOT_MASTER_KEY=!NEW_KEY!
   echo Keep .env private and backed up. Losing the master key means
   echo stored account passwords and sessions cannot be decrypted.

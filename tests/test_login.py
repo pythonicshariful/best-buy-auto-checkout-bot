@@ -65,6 +65,9 @@ class FakeSession:
     async def human_click_by_name(self, pattern):
         return True
 
+    async def dismiss_popups(self):
+        pass
+
     async def human_click_css(self, selector):
         return True
 

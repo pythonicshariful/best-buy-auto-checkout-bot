@@ -64,14 +64,36 @@ async def test_login(db: Database, settings: Settings,
             "no password or imported session stored for this account; "
             "add a password or import cookies first")
 
-    factory = session_factory or (
-        lambda: BrowserSession(
+    def _default_session():
+        # Headed: attach to the account's own hand-launched
+        # Chrome profile, like checkout tasks do — bot-launched
+        # Chrome stalls/misrenders Best Buy pages (2026-12-26).
+        if not settings.headless:
+            try:
+                from .chrome_launch import launch_chrome
+                profile = db.chrome_profile_for_account(account_id)
+                if profile is not None:
+                    folder = (settings.db_path.parent
+                              / "chrome-profiles"
+                              / f"profile-{profile['id']}")
+                    launched = launch_chrome(
+                        folder, port=profile["port"])
+                    return BrowserSession(
+                        headless=False,
+                        default_timeout_ms=(
+                            settings.step_timeout_seconds * 1000),
+                        channel=settings.browser_channel,
+                        cdp_url=launched["cdp_url"])
+            except Exception:
+                pass  # fall back to launched context below
+        return BrowserSession(
             headless=settings.headless,
             proxy=_first_proxy(db, box),
             storage_state=storage_state,
             default_timeout_ms=settings.step_timeout_seconds * 1000,
-            channel=settings.browser_channel))
-    session = factory()
+            channel=settings.browser_channel)
+
+    session = session_factory() if session_factory else _default_session()
 
     def result(ok: bool, status: str, message: str) -> dict:
         return {"ok": ok, "status": status, "message": message,
@@ -84,15 +106,29 @@ async def test_login(db: Database, settings: Settings,
         # "something went wrong" on client Mac
         # (2026-12-25, twice).
         kind = PageKind.UNKNOWN
-        for _attempt in range(3):
+        for _attempt in range(5):
             await session.goto("https://www.bestbuy.com/")
             await asyncio.sleep(4)
-            # Account button can be off-screen right;
-            # JS-click any Account/Sign-in element.
-            await session.human_click_by_name("Account Sign in")
-            await asyncio.sleep(2)
-            await session.human_click_by_name("Sign In")
-            await asyncio.sleep(poll_delay)
+            if "Hi," in await session.page_text():
+                return result(True, "session_valid",
+                              "already signed in (Hi greeting); "
+                              "no password entry was needed")
+            await session.dismiss_popups()
+            # Exact live selectors first (2026-12-26), human
+            # clicks; the account menu opens slowly.
+            (await session.human_click_css(
+                 "#account-menu-account-button")
+             or await session.human_click_by_name(
+                 "Account Sign in"))
+            await asyncio.sleep(5)
+            if "Hi," in await session.page_text():
+                return result(True, "session_valid",
+                              "already signed in (Hi greeting); "
+                              "no password entry was needed")
+            (await session.human_click_css(
+                 "[data-testid=signInButton]")
+             or await session.human_click_by_name("Sign In"))
+            await asyncio.sleep(max(poll_delay, 2))
             kind = await session.kind()
             text = await session.page_text()
             if kind is PageKind.SIGNIN:
@@ -101,8 +137,9 @@ async def test_login(db: Database, settings: Settings,
                 await session.click_by_names(
                     [r"go back.*try again"], timeout_ms=5000)
                 await asyncio.sleep(3)
-                continue
-            break
+            # Header/menu misses are intermittent; retry the
+            # whole click-through instead of giving up UNKNOWN.
+            await asyncio.sleep(2)
         if kind is PageKind.MANUAL:
             return result(False, "manual_check",
                           "Best Buy showed a captcha/security check before "

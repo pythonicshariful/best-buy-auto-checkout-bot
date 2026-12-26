@@ -54,7 +54,8 @@ class FakeClosable:
         self.closed = True
 
 
-def test_cdp_close_only_closes_own_tab():
+def test_cdp_close_only_closes_own_tab(monkeypatch):
+    monkeypatch.setenv("BOT_KEEP_TAB_OPEN", "0")
     session = BrowserSession(cdp_url="http://127.0.0.1:9222")
     session.page = FakeClosable()
     session.context = FakeClosable()
@@ -84,3 +85,14 @@ def test_clean_url_strips_tracking_params():
         "https://example.com/p?a=1"
     assert clean_url("file:///tmp/product.html") == \
         "file:///tmp/product.html"
+
+
+def test_cdp_tab_stays_open_by_default(monkeypatch):
+    monkeypatch.delenv("BOT_KEEP_TAB_OPEN", raising=False)
+    session = BrowserSession(cdp_url="http://127.0.0.1:9222")
+    session.page = FakeClosable()
+    session.context = FakeClosable()
+    page = session.page
+    asyncio.run(session.close())
+    # Checkout tab must not close at task end (2026-12-26).
+    assert not page.closed

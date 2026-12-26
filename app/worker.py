@@ -1071,7 +1071,21 @@ class CheckoutWorker:
         if field == "state":
             if await self.session.select_first(css, str(value)):
                 return True
-        return await self.session.fill_first(css, str(value))
+        if await self.session.fill_first(css, str(value)):
+            return True
+        keywords = {
+            "email": ["email"],
+            "phone": ["phone", "tel"],
+            "first_name": ["first"],
+            "last_name": ["last"],
+            "address_line1": ["street", "address"],
+            "city": ["city"],
+            "zip": ["zip", "postal"],
+            "card_number": ["card"],
+            "card_expiry": ["expir"],
+            "card_cvv": ["security", "cvv"],
+        }.get(field, [field.replace("_", " ")])
+        return await self.session.fill_js(keywords, str(value))
 
     async def _fill_guest_fields(self, task: dict, details: dict,
                                  fields: list[str]) -> list[str]:
@@ -1241,17 +1255,36 @@ class CheckoutWorker:
             raise NeedsManual(
                 "guest checkout requires a phone number "
                 "(Contact info section)")
-        email_ok = await self.session.fill_by_label(
-            GUEST_CONTACT_LABELS["email"], str(details.get("email")),
-            exact=True)
-        if not email_ok:
-            email_ok = await self._fill_field(
-                "email", details.get("email"))
-        phone_ok = await self.session.fill_by_label(
-            GUEST_CONTACT_LABELS["phone"], str(details["phone"]),
-            exact=True)
-        if not phone_ok:
-            phone_ok = await self._fill_field("phone", details["phone"])
+        # The fulfillment page renders sections as accordions;
+        # Contact info labels can be in page text while inputs
+        # are collapsed/hidden (live 2026-12-26 task #7). Expand
+        # the section and retry the fills while it renders.
+        await self.session.dismiss_popups()
+        await self.session.click_label_patterns(
+            [r"^contact info$"], timeout_ms=3_000)
+        email_ok = phone_ok = False
+        for _ in range(5):
+            if not email_ok:
+                email_ok = await self.session.fill_by_label(
+                    GUEST_CONTACT_LABELS["email"],
+                    str(details.get("email")), exact=True)
+                if not email_ok:
+                    email_ok = await self._fill_field(
+                        "email", details.get("email"))
+            if not phone_ok:
+                phone_ok = await self.session.fill_by_label(
+                    GUEST_CONTACT_LABELS["phone"],
+                    str(details["phone"]), exact=True)
+                if not phone_ok:
+                    phone_ok = await self._fill_field(
+                        "phone", details["phone"])
+            if email_ok and phone_ok:
+                break
+            await asyncio.sleep(2)
+        self.db.log_event(
+            task["id"], None,
+            f"guest contact fill email_ok={email_ok} "
+            f"phone_ok={phone_ok}")
         if not (email_ok and phone_ok):
             raise NeedsManual(
                 "guest Contact info email/phone fields not found "
