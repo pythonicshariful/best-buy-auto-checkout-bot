@@ -734,87 +734,102 @@ class CheckoutWorker:
             # skipped cart-clear (live 2026-12-26).
             await self._goto_product(task, product)
             await asyncio.sleep(2)
-        kind = await self.session.kind()
-        if kind is PageKind.QUEUE:
-            await self.wait_queue(task)
+        # Cart-empty retry (operator 2026-12-27): if the cart
+        # page says 'Your cart is empty.', go back to the
+        # product page and try adding again (3 cycles).
+        for cycle in range(3):
             kind = await self.session.kind()
-        if kind is PageKind.SIGNIN:
-            await self.login_check(task)
-        # SKU-exact PDP button first (live-verified testid from the
-        # Tampermonkey bot); never a carousel/upsell button.
-        sku = str(product.get("sku") or "")
-        # Live 2026-12-22: click reported success but item
-        # never reached cart (SanDisk + PNY). Verify after
-        # each attempt: confirmation text or cart count.
-        async def _added() -> bool:
-            text = (await self.session.page_text()).lower()
-            return ("added to cart" in text
-                    or "item added" in text
-                    or "go to cart" in text
-                    or "view cart" in text)
-        clicked = False
-        for attempt in range(3):
-            if attempt == 0 and sku:
-                clicked = await self.session.click_css(
-                    [f"button[data-testid='pdp-add-to-cart-{sku}']"])
-            elif attempt == 1:
-                clicked = await self.session.click_by_names(
-                    ADD_TO_CART_NAMES)
-            else:
-                # JS click fallback on the SKU button.
-                try:
-                    clicked = bool(await self.session.page.evaluate(
-                        """(sku) => { const b = document.querySelector(
-                        `button[data-testid="pdp-add-to-cart-${sku}"]`);
-                        if (!b) return false;
-                        b.scrollIntoView(); b.click(); return true; }""",
-                        sku))
-                except Exception:
-                    clicked = False
+            if kind is PageKind.QUEUE:
+                await self.wait_queue(task)
+                kind = await self.session.kind()
+            if kind is PageKind.SIGNIN:
+                await self.login_check(task)
+            # SKU-exact PDP button first (live-verified testid from the
+            # Tampermonkey bot); never a carousel/upsell button.
+            sku = str(product.get("sku") or "")
+            # Live 2026-12-22: click reported success but item
+            # never reached cart (SanDisk + PNY). Verify after
+            # each attempt: confirmation text or cart count.
+            async def _added() -> bool:
+                text = (await self.session.page_text()).lower()
+                return ("added to cart" in text
+                        or "item added" in text
+                        or "go to cart" in text
+                        or "view cart" in text)
+            clicked = False
+            for attempt in range(3):
+                if attempt == 0 and sku:
+                    clicked = await self.session.click_css(
+                        [f"button[data-testid='pdp-add-to-cart-{sku}']"])
+                elif attempt == 1:
+                    clicked = await self.session.click_by_names(
+                        ADD_TO_CART_NAMES)
+                else:
+                    # JS click fallback on the SKU button.
+                    try:
+                        clicked = bool(await self.session.page.evaluate(
+                            """(sku) => { const b = document.querySelector(
+                            `button[data-testid="pdp-add-to-cart-${sku}"]`);
+                            if (!b) return false;
+                            b.scrollIntoView(); b.click(); return true; }""",
+                            sku))
+                    except Exception:
+                        clicked = False
+                self.db.log_event(
+                    task["id"], None,
+                    f"add-to-cart attempt {attempt + 1} clicked={clicked}")
+                await asyncio.sleep(2.5)
+                if await _added():
+                    break
+                if await self.session.kind() is PageKind.QUEUE:
+                    break
+            # Button disappearing after a click usually means
+            # the add worked (live 2026-12-22): proceed to the
+            # cart check, which is the real judge.
             self.db.log_event(
                 task["id"], None,
-                f"add-to-cart attempt {attempt + 1} clicked={clicked}")
-            await asyncio.sleep(2.5)
-            if await _added():
-                break
+                f"after add attempts url={self.session.page.url} "
+                f"text={(await self.session.page_text())[:400]!r}")
+            await self._fail_if_manual(task)
             if await self.session.kind() is PageKind.QUEUE:
-                break
-        # Button disappearing after a click usually means
-        # the add worked (live 2026-12-22): proceed to the
-        # cart check, which is the real judge.
-        self.db.log_event(
-            task["id"], None,
-            f"after add attempts url={self.session.page.url} "
-            f"text={(await self.session.page_text())[:400]!r}")
-        await self._fail_if_manual(task)
-        if await self.session.kind() is PageKind.QUEUE:
-            await self.wait_queue(task)
-        # Read the cart itself, not the product page: SKU/qty/total
-        # guardrails must judge what would actually be paid for.
-        cart_url = urljoin(product["url"], "cart.html") \
-            if product["url"].startswith("file:") else \
-            urljoin(product["url"], "/cart")
-        if "cart" not in self.session.page.url:
-            await self.session.goto(cart_url)
-        # Cart total sometimes renders late (live 2026-12-22:
-        # total=None once, $22.85 before): re-read a few
-        # times, reloading once, before refusing to pay.
-        text = ""
-        for attempt in range(4):
-            await asyncio.sleep(2)
-            text = await self.session.page_text()
-            if parse_price(text):
-                break
-            if attempt == 1:
+                await self.wait_queue(task)
+            # Read the cart itself, not the product page: SKU/qty/total
+            # guardrails must judge what would actually be paid for.
+            cart_url = urljoin(product["url"], "cart.html") \
+                if product["url"].startswith("file:") else \
+                urljoin(product["url"], "/cart")
+            if "cart" not in self.session.page.url:
                 await self.session.goto(cart_url)
-        self.db.log_event(task["id"], None,
-                          f"cart page url={self.session.page.url} "
-                          f"text={text[:300]!r}")
-        return CartSnapshot(
-            sku=parse_sku(text, self.session.page.url) or product.get("sku"),
-            quantity=product.get("quantity", 1),
-            total=parse_price(text),
-        )
+            # Cart total sometimes renders late (live 2026-12-22:
+            # total=None once, $22.85 before): re-read a few
+            # times, reloading once, before refusing to pay.
+            text = ""
+            for attempt in range(4):
+                await asyncio.sleep(2)
+                text = await self.session.page_text()
+                if parse_price(text):
+                    break
+                if attempt == 1:
+                    await self.session.goto(cart_url)
+            self.db.log_event(task["id"], None,
+                              f"cart page url={self.session.page.url} "
+                              f"text={text[:300]!r}")
+            snapshot = CartSnapshot(
+                sku=parse_sku(text, self.session.page.url) or product.get("sku"),
+                quantity=product.get("quantity", 1),
+                total=parse_price(text),
+            )
+            if "your cart is empty" not in text.lower():
+                return snapshot
+            self.db.log_event(
+                task["id"], None,
+                f"cart empty after add (cycle {cycle + 1}/3); "
+                "returning to product page to retry")
+            if cycle < 2:
+                await self.session.dismiss_popups()
+                await self._goto_product(task, product)
+                await asyncio.sleep(2)
+        return snapshot
 
     async def checkout_and_address(self, task: dict) -> None:
         assert self.session is not None
