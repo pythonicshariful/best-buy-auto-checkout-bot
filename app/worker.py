@@ -442,6 +442,8 @@ class CheckoutWorker:
             # (live 2026-12-17). A failed warm-up is not fatal.
             try:
                 await self.session.goto("https://www.bestbuy.com/")
+                # Fresh cookies -> country chooser; pick US first.
+                await self.session.dismiss_popups()
                 # Give bot-protection scripts time to run and set
                 # their cookies, with a little human-like movement.
                 page = self.session.page

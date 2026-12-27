@@ -327,8 +327,20 @@ class BrowserSession:
 
     async def dismiss_popups(self) -> None:
         """Close promo/recovery popups that block header clicks
-        (live 2026-12-26: popup stopped the login flow)."""
+        (live 2026-12-26: popup stopped the login flow). Also
+        answer the country chooser: after cookies are cleared
+        Best Buy shows 'Choose a country. Canada / United
+        States' and nothing else works until US is picked
+        (live 2026-12-27 cookie-clear test)."""
         assert self.page is not None
+        try:
+            text = await self.page_text()
+            if "choose a country" in text.lower():
+                await self.click_by_names(
+                    [r"^united states$"], timeout_ms=5_000)
+                await asyncio.sleep(2)
+        except Exception:
+            pass
         for sel in ("button[aria-label='Close']",
                     "[data-testid='close-button']",
                     "button.close"):
