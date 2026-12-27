@@ -1443,8 +1443,26 @@ class CheckoutWorker:
         # reveals 'Expiration date' (MM/YY) + 'Security code'
         # (CVV) exact labels and the Billing address section.
         # No name-on-card field, no same-as-shipping checkbox.
-        missing = await self._fill_guest_fields(
-            task, details, ["card_number"])
+        # Payment section can render collapsed/late after a
+        # fresh-cookie run (live 2026-12-27: card field missing
+        # once, present the run before): expand + retry.
+        missing = ["card_number"]
+        for attempt in range(4):
+            missing = await self._fill_guest_fields(
+                task, details, ["card_number"])
+            if not missing:
+                break
+            self.db.log_event(
+                task["id"], None,
+                f"card field retry {attempt + 1}/4: expanding "
+                "Payment method section")
+            await self.session.click_by_names(
+                [r"payment method"], timeout_ms=3_000)
+            try:
+                await self.session.page.mouse.wheel(0, 700)
+            except Exception:
+                pass
+            await asyncio.sleep(2)
         if missing:
             raise NeedsManual(
                 "guest Card number field not found "
