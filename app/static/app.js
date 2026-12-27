@@ -484,10 +484,10 @@ document.getElementById("guest-test-form")
       guestLiveArmed = true;
       const liveBtn = document.getElementById("guest-live-btn");
       liveBtn.textContent =
-        "Sure? LIVE test chalate abar click koro";
+        "Sure? Click again to run the LIVE test";
       setMsg("guest-test-msg",
-             "LIVE test: test card, Place order click hobe, " +
-             "payment decline hobe. Sure hole abar click koro.");
+             "LIVE test: test card, Place order will be clicked, " +
+             "payment will be declined. Click again if sure.");
       setTimeout(() => {
         guestLiveArmed = false;
         liveBtn.textContent = "Run guest LIVE test (test card)";
@@ -536,29 +536,29 @@ document.getElementById("guest-test-form")
       body.sku = product;
     } else {
       setMsg("guest-test-msg",
-             "Product link ba SKU number dao (e.g. 1498843).", false);
+             "Enter a product link or SKU number (e.g. 1498843).", false);
       return;
     }
     if (fulfillment === "pickup") body.pickup_zip = "14201";
 
     guestTestRunning = true;
     btn.disabled = true;
-    btn.textContent = "Test cholche… (running)";
+    btn.textContent = "Test running…";
     lines.length = 0;
-    lines.push("Guest dry-run test shuru hocche…");
-    lines.push("Chrome-e window khulte pare, bondho koro na.");
+    lines.push("Guest test starting…");
+    lines.push("A Chrome window may open — please do not close it.");
     showLog();
-    setMsg("guest-test-msg", "Test cholche, opekkha koro…");
+    setMsg("guest-test-msg", "Test running, please wait…");
     try {
       if (document.getElementById("guest-clear-cookies").checked) {
         await postJSON("/api/guest/clear-cookies", {});
-        lines.push("Guest cookie clear hobe test-er age.");
+        lines.push("Guest cookies will be cleared before the test.");
       }
       const created = await postJSON("/api/checkout", body);
       const taskId = created.task_id;
-      if (!taskId) throw new Error("task toiri hoyni / no task id");
+      if (!taskId) throw new Error("no task id returned");
       (created.warnings || []).forEach(w => lines.push("warning: " + w));
-      lines.push(`Task #${taskId} toiri hoyeche, log asche…`);
+      lines.push(`Task #${taskId} created, log incoming…`);
       showLog();
       const seen = new Set();
       const deadline = Date.now() + 5 * 60 * 1000;
@@ -583,23 +583,23 @@ document.getElementById("guest-test-form")
       let pass = false;
       let verdict;
       if (order) {
-        verdict = "BLOCKED — order record toiri hoyeche, dashboard " +
-                  "ekhoni check koro. Dry-run-e order howar kotha na.";
+        verdict = "BLOCKED — an order record was created; check the " +
+                  "dashboard now. A dry-run must not order.";
       } else if (state === "CANCELLED" &&
                  messages.includes("dry-run complete")) {
         pass = true;
-        verdict = "PASS — Test sofol! Bot checkout porjonto giye " +
-                  "Place order-er age theme geche. Kono order hoyni, " +
-                  "taka katbe na. (orders=0)";
+        verdict = "PASS — Test succeeded! The bot reached checkout and " +
+                  "stopped before Place order. No order was placed, " +
+                  "no payment taken. (orders=0)";
       } else if (state === "NEEDS_MANUAL") {
-        verdict = "BLOCKED — Bot ek jaygay atke geche (captcha ba " +
-                  "field khuje payni). Uporer log-er screenshot pathao.";
+        verdict = "BLOCKED — The bot got stuck (captcha or a field it " +
+                  "could not find). Send a screenshot of the log above.";
       } else if (state === "FAILED") {
-        verdict = "BLOCKED — Test fail koreche. Uporer log-er " +
-                  "screenshot pathao, fix kore dibo.";
+        verdict = "BLOCKED — The test failed. Send a screenshot of " +
+                  "the log above for support.";
       } else {
-        verdict = `BLOCKED — Test ${state} obosthay theme geche / ` +
-                  "somoy sesh. Log-er screenshot pathao.";
+        verdict = `BLOCKED — Test stopped in state ${state} or timed ` +
+                  "out. Send a screenshot of the log.";
       }
       lines.push("");
       lines.push(verdict);
@@ -611,7 +611,7 @@ document.getElementById("guest-test-form")
       showLog();
       setMsg("guest-test-msg",
              "BLOCKED — " + err.message +
-             " (log-er screenshot pathao)", false);
+             " (send a screenshot of the log)", false);
     } finally {
       guestTestRunning = false;
       btn.disabled = false;
