@@ -468,6 +468,7 @@ document.getElementById("kill").addEventListener("click", async () => {
 // bot stops before Place order and never types the card.
 let guestTestRunning = false;
 let guestTestLive = false;
+let guestLiveArmed = false;
 document.getElementById("guest-live-btn")
   .addEventListener("click", () => { guestTestLive = true; });
 document.getElementById("guest-test-btn")
@@ -477,10 +478,23 @@ document.getElementById("guest-test-form")
     ev.preventDefault();
     if (guestTestRunning) return;
     const live = guestTestLive;
-    if (live && !confirm(
-        "LIVE test: bot test card diye Place order click korbe. " +
-        "Payment decline hobe, order hobe na. Max price $30 guard. " +
-        "Chalabo?")) return;
+    // No native confirm(): automation auto-cancels it. Arm on
+    // first click, start on second within 10s.
+    if (live && !guestLiveArmed) {
+      guestLiveArmed = true;
+      const liveBtn = document.getElementById("guest-live-btn");
+      liveBtn.textContent =
+        "Sure? LIVE test chalate abar click koro";
+      setMsg("guest-test-msg",
+             "LIVE test: test card, Place order click hobe, " +
+             "payment decline hobe. Sure hole abar click koro.");
+      setTimeout(() => {
+        guestLiveArmed = false;
+        liveBtn.textContent = "Run guest LIVE test (test card)";
+      }, 10000);
+      return;
+    }
+    guestLiveArmed = false;
     const product = document.getElementById("guest-test-product")
       .value.trim();
     const fulfillment =
