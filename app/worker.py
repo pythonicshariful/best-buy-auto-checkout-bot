@@ -1147,6 +1147,21 @@ class CheckoutWorker:
             self.db.log_event(task["id"], None,
                               "pickup person already matches")
             return
+        # Live 2026-12-27 screenshot: Pickup person defaults to
+        # 'You (Name on billing address)' — the billing name
+        # filled later IS the pickup person, no edit needed.
+        # Only edit when a different pickup person was asked for.
+        pickup_specific = any(
+            details.get(k) for k in
+            ("pickup_first_name", "pickup_last_name",
+             "pickup_email", "pickup_phone"))
+        if not pickup_specific and (
+                "name on billing address" in text.lower()):
+            self.db.log_event(
+                task["id"], None,
+                "pickup person: 'You (Name on billing address)' "
+                "default; skipping edit, billing name applies")
+            return
         # Live fulfillment page (2026-12-26/27) renders
         # 'Store pickup person' First/Last name INLINE, not
         # behind a dialog. Expand the section and fill inline
