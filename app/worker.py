@@ -1147,6 +1147,34 @@ class CheckoutWorker:
             self.db.log_event(task["id"], None,
                               "pickup person already matches")
             return
+        # Live fulfillment page (2026-12-26/27) renders
+        # 'Store pickup person' First/Last name INLINE, not
+        # behind a dialog. Expand the section and fill inline
+        # first; the Edit dialog is only a fallback.
+        await self.session.dismiss_popups()
+        await self.session.click_label_patterns(
+            [r"store pickup person", r"^pickup person$"],
+            timeout_ms=3_000)
+        await asyncio.sleep(1)
+        inline_missing = []
+        for field in ("first_name", "last_name"):
+            value = person.get(field)
+            if not value:
+                inline_missing.append(field)
+                continue
+            filled = await self.session.fill_by_label(
+                PICKUP_PERSON_LABELS[field], str(value),
+                exact=True)
+            if not filled:
+                filled = await self._fill_field(field, value)
+            if not filled:
+                inline_missing.append(field)
+        if not inline_missing:
+            self.db.log_event(
+                task["id"], None,
+                "pickup person filled inline "
+                "(Store pickup person section)")
+            return
         opened = await self._click_change_until(
             [PICKUP_PERSON_DIALOG.lower()])
         if not opened:
