@@ -36,7 +36,7 @@ def build_payload(fulfillment: str = "pickup",
         "fulfillment": fulfillment,
         "checkout_mode": "guest",
         "dry_run": True,
-        "max_price": 30,
+        "max_price": None,  # dry-run: no price cap
         "guest": {
             "email": "test@example.com",
             "first_name": "Test",
