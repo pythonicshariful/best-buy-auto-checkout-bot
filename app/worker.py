@@ -1469,13 +1469,31 @@ class CheckoutWorker:
         if not clicked:
             raise NeedsManual(
                 "Place order button not found (guest)")
-        await asyncio.sleep(5)
-        await self._fail_if_manual(task)
-        text = await self.session.page_text()
-        order_number = parse_order_number(text)
-        if await self.session.kind() is PageKind.CONFIRMATION \
-                or order_number:
-            return order_number or "confirmed-no-number"
+        # Poll for confirmation; a declined test/real card stays
+        # on checkout with an alert — capture that text so the
+        # log says WHY, not just 'not seen' (2026-12-27 live
+        # test: Place order clicked, decline text not logged).
+        for _ in range(6):
+            await asyncio.sleep(2.5)
+            await self._fail_if_manual(task)
+            text = await self.session.page_text()
+            order_number = parse_order_number(text)
+            if await self.session.kind() is PageKind.CONFIRMATION \
+                    or order_number:
+                return order_number or "confirmed-no-number"
+            lowered = text.lower()
+            for marker in ("declined", "card was declined",
+                           "payment could not", "unable to process",
+                           "please enter a valid card",
+                           "check your card", "payment failed",
+                           "something went wrong"):
+                if marker in lowered:
+                    line = next(
+                        (ln.strip() for ln in text.splitlines()
+                         if marker in ln.lower()), marker)
+                    raise NeedsManual(
+                        "payment not accepted after Place order: "
+                        + line[:200])
         raise NeedsManual(
             "order confirmation not seen after guest Place order")
 
