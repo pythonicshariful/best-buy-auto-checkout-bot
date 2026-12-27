@@ -755,7 +755,8 @@ class CheckoutWorker:
                 return ("added to cart" in text
                         or "item added" in text
                         or "go to cart" in text
-                        or "view cart" in text)
+                        or "view cart" in text
+                    or "in cart" in text)
             clicked = False
             for attempt in range(3):
                 if attempt == 0 and sku:
@@ -778,8 +779,14 @@ class CheckoutWorker:
                 self.db.log_event(
                     task["id"], None,
                     f"add-to-cart attempt {attempt + 1} clicked={clicked}")
-                await asyncio.sleep(2.5)
+                await asyncio.sleep(4)
                 if await _added():
+                    break
+                if clicked:
+                    # Landed click, no confirmation text: still
+                    # usually an add (live 2026-12-27: three
+                    # clicked attempts made Qty 2). Cart verify
+                    # judges; do not click again.
                     break
                 if await self.session.kind() is PageKind.QUEUE:
                     break
@@ -1007,8 +1014,14 @@ class CheckoutWorker:
         store = task.get("pickup_store")
         if not zip_code and not store:
             return  # page default store; API allows this
-        # Open the store picker if there is one.
-        opened = await self.session.click_by_names(STORE_SEARCH_NAMES)
+        # Open the store picker if there is one. Checkout's
+        # unselected state has an exact button id (live HTML
+        # 2026-12-27: #choosePickupLocationButton).
+        opened = await self.session.click_css(
+            ["#choosePickupLocationButton"])
+        if not opened:
+            opened = await self.session.click_by_names(
+                STORE_SEARCH_NAMES)
         if not opened:
             opened = await self.session.click_label_patterns(
                 STORE_SEARCH_NAMES)
@@ -1411,6 +1424,11 @@ class CheckoutWorker:
         # (payment already expanded below shipping details).
         await self.select_fulfillment(task, required=True)
         if task.get("fulfillment") == "pickup":
+            # Product-page store choice does not always carry
+            # into checkout (live 2026-12-27 cookie-clear run:
+            # 'Please select a pickup location' + Choose Pickup
+            # Location button, payment never rendered).
+            await self._select_pickup_store(task, required=True)
             await self._edit_pickup_person(task, details)
         else:
             missing = await self._fill_guest_fields(
