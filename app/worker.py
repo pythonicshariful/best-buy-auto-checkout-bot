@@ -821,9 +821,14 @@ class CheckoutWorker:
             self.db.log_event(task["id"], None,
                               f"cart page url={self.session.page.url} "
                               f"text={text[:300]!r}")
+            qty_match = re.search(r"qty[:\s]*(\d+)", text, re.I)
             snapshot = CartSnapshot(
                 sku=parse_sku(text, self.session.page.url) or product.get("sku"),
-                quantity=product.get("quantity", 1),
+                # Real cart quantity, not the requested one:
+                # double-adds made Qty 2 live 2026-12-27 and
+                # the guard must see it.
+                quantity=(int(qty_match.group(1)) if qty_match
+                          else product.get("quantity", 1)),
                 total=parse_price(text),
             )
             if "your cart is empty" not in text.lower():
