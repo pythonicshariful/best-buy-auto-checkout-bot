@@ -206,8 +206,9 @@ def test_guest_live_fixture_places_order_and_guard_blocks(tmp_path):
 
 def test_live_captured_guest_labels_and_speed_patterns():
     # Exact labels captured live 2026-12-24 (signed-out guest).
-    assert GUEST_FIELD_LABELS["address_line2"][0] == \
-        "Apartment, suite, unit, floor, etc. (optional)"
+    # Live re-capture 2026-12-27: apt textbox accessible name
+    # is 'addressLine2' after '+ Add Apt' reveal.
+    assert GUEST_FIELD_LABELS["address_line2"][0] == "addressLine2"
     assert GUEST_FIELD_LABELS["zip"][0] == "ZIP Code"
     assert GUEST_FIELD_LABELS["card_number"] == ["Card number"]
     # Revealed after typing card number (live-captured exact).

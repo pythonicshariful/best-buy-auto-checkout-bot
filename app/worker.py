@@ -92,6 +92,7 @@ def is_guest_task(task: dict) -> bool:
 # keeps a few guest profiles alive across tasks; a slot is held
 # for the whole task so two Chromes never share one profile dir.
 _GUEST_PROFILE_LOCKS: dict[tuple[str, int], asyncio.Lock] = {}
+_ACCOUNT_PROFILE_LOCKS: dict[int, asyncio.Lock] = {}
 
 
 def _guest_profile_lock(base: Path, slot: int) -> asyncio.Lock:
@@ -123,6 +124,7 @@ class CheckoutWorker:
         self.tab_pool = tab_pool
         self.session: BrowserSession | None = None
         self._guest_lock: asyncio.Lock | None = None
+        self._account_lock: asyncio.Lock | None = None
         self._proxy: Proxy | None = None
         self._task_started_at = datetime.now(timezone.utc)
 
@@ -370,6 +372,18 @@ class CheckoutWorker:
             # (operator 2026-12-23): auto-create + launch
             # the account's own profile, attach to it.
             # Cookies are NEVER cleared between runs.
+            # Same account never runs twice at once: two tasks
+            # would share one Chrome/profile (final multi-
+            # profile check 2026-12-27).
+            lock = _ACCOUNT_PROFILE_LOCKS.setdefault(
+                int(task["account_id"]), asyncio.Lock())
+            if lock.locked():
+                self.db.log_event(
+                    task["id"], None,
+                    "account profile busy; waiting for the "
+                    "running task on this account")
+            await lock.acquire()
+            self._account_lock = lock
             cdp_url = self.settings.cdp_url
             try:
                 from .chrome_launch import launch_chrome
@@ -1881,6 +1895,10 @@ class CheckoutWorker:
             await self.session.close()
             self.session = None
         self._release_guest_profile()
+        if self._account_lock is not None:
+            if self._account_lock.locked():
+                self._account_lock.release()
+            self._account_lock = None
         if self._proxy:
             self.proxy_manager.release(self._proxy, failed=failed)
             self._proxy = None

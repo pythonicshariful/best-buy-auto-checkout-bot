@@ -1,253 +1,349 @@
 # Best Buy Auto-Checkout Bot
 
-## Easiest way to test (Windows)
+This bot buys a product from Best Buy for you, automatically.
 
-**Double-click `TEST.bat`** in this folder. That is all.
+Your website (or you, from the dashboard) gives it a Best Buy
+product link or SKU number. The bot opens Best Buy in Chrome,
+adds the item to the cart, goes through checkout, and places the
+order — for **store pickup** or **home delivery**.
 
-- First time, it installs everything by itself (a few minutes —
-  do not close any window).
-- Then it starts the bot server if needed and runs the guest
-  checkout dry-run test automatically.
-- **PASS** on screen = the bot walked product → cart → checkout →
-  guest form and stopped before Place order. No order is placed,
-  no payment is taken.
-- **BLOCKED** = send a screenshot of the whole TEST window.
+It can check out in two ways:
 
-No terminal, no PowerShell, no commands to type. You can also
-open the dashboard (`http://127.0.0.1:8765/`) and click the big
-**Run guest dry-run test** button at the top — same test, with a
-Pickup/Delivery choice.
+- **Guest checkout** — no Best Buy account needed. You provide the
+  buyer's name, address, and card details with each request.
+- **Account checkout** — the bot signs in to a Best Buy account
+  saved in the dashboard and pays with the **card already saved on
+  that account** (you enter the card's CVV code in the dashboard).
 
-Server-side auto-checkout for Best Buy. Your site sends a product
-link or SKU; the bot opens Best Buy in Chrome on your server, adds
-the item to cart, and completes checkout for **pickup or delivery**,
-as either:
+It does **not** watch stock. A checkout starts when you ask for one.
 
-- **Account checkout** — signs in to a Best Buy account saved in
-  the dashboard and pays with the **saved card on file** (CVV from
-  the dashboard), or
-- **Guest checkout** — no Best Buy account. Guest checkout has no
-  saved card, so each request must include the full card and
-  billing/shipping details. They are stored only encrypted, are
-  never logged, and are never returned by the API.
+---
 
-No stock monitoring: a checkout starts when your site calls the API.
+## What you need
 
-> **Status:** test build. The account flow (login/OTP, cart,
-> checkout, saved-card CVV) is proven on a real machine. Captured
-> live on 2026-12-24 (signed-out guest + signed-in inspection):
-> guest entry ('Continue as Guest', link or button depending on
-> render), Contact info, shipping-address exact labels (State is
-> a native-select combobox), shipping-details speed radios
-> (Standard/Express) and 'Switch to pickup', pickup details
-> ('Switch to shipping', 'In-Store' radio, Edit Pickup Person
-> dialog), payment 'Card number' field plus 'Expiration date'
-> and 'Security code' fields revealed after typing it, the
-> Billing address 'Add new' button, pickup/shipping radio
-> names, and the store drawer. Still **unverified**: billing
-> address input fields (behind 'Add new') and the per-store
-> select button.
-> A real place-order has not yet been proven.
-> Always test with `dry_run: true` first (it is the default).
->
-> Guest product-page stall (live 2026-12-26: homepage ok, product
-> goto 20s timeout on every retry with a fresh ephemeral profile)
-> is addressed by reusable guest profiles (`BOT_GUEST_PROFILES`,
-> default 4, under `data/profiles/guest-*`; extra guest tasks wait
-> for a free profile) plus a navigation recovery ladder (direct →
-> homepage reload + direct → homepage search click-through →
-> long-timeout direct), each attempt logged. Live retest pending.
->
-> The bot Chrome opens **visibly by default** (headed). Set
-> `BOT_HEADLESS=1` in `.env` only on a server with no display.
-> Headed guest checkout launches its guest profile as a plain
-> Chrome process and attaches over CDP (ports 9331+), like the
-> account profiles — bot-launched Chrome stalls on product
-> pages even headed (live 2026-12-26). Account login goes
-> homepage → Account → Sign In with human clicks, recovery-phone
-> skip and a "Hi," confirmation, ported from the earlier Best
-> Buy bot where it was proven live; direct sign-in URL errors.
+1. A Windows PC or Windows server (macOS/Linux also works, see the
+   end of this file).
+2. **Google Chrome** installed.
+3. **Python 3.11 or newer** — see Step 1 below. (Python 3.12 is
+   recommended.)
+4. An internet connection.
 
-## Install (server)
+That is all. You do not need to know programming.
 
-Requirements: Python 3.12, Google Chrome.
+---
 
-```bash
-python3.12 -m venv .venv
-.venv/bin/pip install -r requirements.txt
-.venv/bin/python -m playwright install chromium
+## Step 1 — Install Python
 
-cp .env.example .env
-# Generate the encryption key, put it in .env as BOT_MASTER_KEY:
-.venv/bin/python -c "from app.crypto import generate_key; print(generate_key())"
-# Also set BOT_API_TOKEN in .env to a long random value.
+1. Go to <https://www.python.org/downloads/> and download the
+   latest Python for Windows (3.11 or newer; 3.12 recommended).
+2. Run the installer.
+3. **Important:** on the first installer screen, tick the box
+   **"Add python.exe to PATH"** at the bottom, then click
+   **Install Now**.
+4. When it finishes, close the installer.
+
+To check it worked: press the Windows key, type `cmd`, open
+**Command Prompt**, type `python --version`, and press Enter.
+You should see something like `Python 3.12.x`.
+
+---
+
+## Step 2 — Get the bot files
+
+Put this folder somewhere simple, for example `C:\best-buy-bot`.
+Avoid folders with strange characters in the name.
+
+---
+
+## Step 3 — Start the bot (first time)
+
+Double-click **`run.bat`** in the bot folder.
+
+The first time, it does everything by itself:
+
+- creates its own private Python environment (`.venv` folder),
+- installs the packages it needs,
+- installs the browser engine,
+- creates a settings file (`.env`) with a secret key.
+
+This can take **a few minutes**. Do not close the window.
+You only wait like this once; later starts are fast.
+
+When it is ready, your browser opens the **dashboard** at:
+
+```
+http://127.0.0.1:8765/
 ```
 
-Run (bind to localhost, put your site/reverse proxy in front; never
-expose the dashboard directly to the internet):
+Keep the black `run.bat` window open while the bot runs.
+To stop the bot, click that window and press **Ctrl+C**, or just
+close it.
 
-```bash
-set -a; source .env; set +a
-.venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8765
+> **Keep the `.env` file private and backed up.** It contains the
+> secret key that protects saved account passwords and sessions.
+> If you lose it, saved accounts cannot be read anymore and must
+> be entered again. Never share `.env` with anyone.
+
+---
+
+## Step 4 — Run a safe test first
+
+Before any real order, run the built-in test. It walks through a
+full guest checkout but **stops before paying — no order is
+placed and no money moves**.
+
+Easiest way: double-click **`TEST.bat`**. It starts the bot if
+needed and runs the test automatically.
+
+- **PASS** = the bot reached checkout correctly.
+- **BLOCKED** = something stopped it. Take a screenshot of the
+  whole window and send it for support.
+
+You can also test from the dashboard: at the top there is a
+**Run guest dry-run test** button. Type a product link or SKU,
+choose **Pickup** or **Delivery**, and click the button. A Chrome
+window will open and you can watch the bot work. Please do not
+click inside that Chrome window while it is working.
+
+There is also a **Run guest LIVE test (test card)** button. It
+uses a fake test card and really clicks "Place order", so the
+payment is declined by Best Buy on purpose. It proves the whole
+flow works end to end without spending money. It asks you to
+click twice to confirm. The **Cookie clear** checkbox makes the
+test start with a completely fresh browser profile, like a
+first-time visitor.
+
+---
+
+## Using the dashboard
+
+Open `http://127.0.0.1:8765/` in your browser while `run.bat`
+is running.
+
+- **Guest test** (top): run a dry-run or live test checkout.
+- **Accounts**: add a Best Buy account (email + password + the
+  CVV of its saved card). Use **Test login** to check the bot can
+  sign in. Account passwords are stored encrypted.
+- **Products / Tasks**: every checkout request becomes a task.
+  Click a task to see its live log — each step the bot took, and
+  exactly where it stopped if something went wrong.
+- **Orders**: confirmed orders with their order numbers.
+
+The checkout Chrome window **stays open** after a task finishes,
+so you can look at the final page. You can close it yourself.
+
+### Safety guards (always on)
+
+- **Dry-run is the default.** Nothing is paid unless a request
+  explicitly says `dry_run: false`.
+- **Price limit:** live checkouts require a `max_price`. If the
+  cart total is above it — or cannot be read — the bot refuses
+  to pay.
+- **Quantity check:** if the cart quantity is not exactly what
+  was requested, the bot stops.
+- **SKU check:** if the cart contains a different product, the
+  bot stops.
+
+---
+
+## Multiple profiles — how they work
+
+The bot keeps separate Chrome profiles so buyers never mix:
+
+- **Guest checkouts** use a pool of reusable guest profiles
+  (4 by default). Each running guest checkout gets its own
+  profile and its own Chrome window, so up to 4 guest checkouts
+  can run at the same time. A 5th one waits for a free profile.
+  Guest profiles never sign in to an account. Change the pool
+  size with `BOT_GUEST_PROFILES` in `.env` (for example `8`).
+  More profiles need more RAM — each Chrome window is heavy.
+- **Account checkouts** get **one Chrome profile per account**,
+  created automatically the first time that account is used.
+  Its cookies are kept between runs, so the account usually
+  stays signed in. The same account never runs two checkouts at
+  the same time — the second one waits.
+- Overall parallelism is limited by `BOT_CONCURRENCY` in `.env`
+  (default 20 tasks). In practice, RAM is the real limit: start
+  low (for example 4–8) on a small server and raise it only if
+  the machine stays responsive.
+
+---
+
+## Connecting your website (API)
+
+Your site starts a checkout with one HTTP request:
+
+```
+POST http://127.0.0.1:8765/api/checkout
+Content-Type: application/json
 ```
 
-Dashboard: `http://127.0.0.1:8765/` — add Best Buy accounts there
-(email, password, IMAP for email codes, saved-card CVV), proxies,
-and watch task logs. Health: `GET /health`.
+Guest checkout example (dry-run — safe, no payment):
 
-## Guest dry-run test (Windows)
+```json
+{
+  "sku": "1498843",
+  "quantity": 1,
+  "fulfillment": "pickup",
+  "pickup_zip": "14201",
+  "checkout_mode": "guest",
+  "dry_run": true,
+  "guest": {
+    "email": "buyer@example.com",
+    "phone": "2125550100",
+    "first_name": "Test",
+    "last_name": "Buyer",
+    "address_line1": "123 Main Street",
+    "city": "Buffalo",
+    "state": "NY",
+    "zip": "14201",
+    "card_number": "4242424242424242",
+    "card_expiry": "12/28",
+    "card_cvv": "123"
+  }
+}
+```
 
-Proves the guest flow on your own PC without placing an order,
-using test details and `dry_run: true`.
+Notes:
 
-**Easy way (no terminal):** double-click **`TEST.bat`** in the
-bot folder. It sets up (first time only), starts the server if
-needed, runs the pickup guest dry-run, and shows PASS/BLOCKED.
-Or open the dashboard (`http://127.0.0.1:8765/`) and click
-**Run guest dry-run test** at the top — there you can also pick
-Delivery and change the product link/SKU.
+- Use `"product_url"` instead of `"sku"` if you have the full
+  Best Buy link. Either one works.
+- `"fulfillment"` is `"pickup"` or `"delivery"`. For delivery,
+  the guest address above is the shipping address, and you may
+  add `"shipping_speed": "standard"` or `"express"`.
+- For a **real order**, set `"dry_run": false` **and** add
+  `"max_price": 30` (your price limit in dollars). Both are
+  required — this is deliberate, so a mistake cannot spend money.
+- Guest card details are stored only encrypted, are never
+  written to logs, and are never returned by the API.
+- Account checkout: use `"checkout_mode": "account"` and
+  `"account_id": <id from the dashboard>` instead of `"guest"`.
+  The account's saved card is used; its CVV comes from the
+  dashboard.
 
-**Manual way (terminal):**
+The response contains a task id. Check progress any time:
 
-1. Clone the repo and enter the folder:
+```
+GET http://127.0.0.1:8765/api/tasks/<task_id>
+```
 
-   ```bat
-   git clone https://github.com/pythonicshariful/best-buy-auto-checkout-bot.git
-   cd best-buy-auto-checkout-bot
+The task shows its state (`CREATED`, `RUNNING`, `ORDERED`,
+`NEEDS_MANUAL`, `FAILED`, …), its full step-by-step log, and the
+order number when an order is confirmed.
+
+> If the bot runs on a server and your website is elsewhere, do
+> not expose port 8765 to the open internet without protection.
+> Put it behind your own login/VPN/reverse proxy, and set
+> `BOT_API_TOKEN` in `.env` so API calls need that token.
+
+---
+
+## Settings (`.env` file)
+
+`run.bat` creates `.env` for you. You normally do not need to
+edit it. The useful settings:
+
+| Setting | Meaning | Default |
+|---|---|---|
+| `BOT_PORT` | Dashboard/API port | `8765` |
+| `BOT_HOST` | Address to listen on | `127.0.0.1` |
+| `BOT_DRY_RUN` | `1` = never pay unless a request says otherwise | `1` |
+| `BOT_HEADLESS` | `0` = show Chrome windows (recommended). `1` = hide them (only for servers with no screen) | `0` |
+| `BOT_KEEP_TAB_OPEN` | `1` = leave checkout page open after a task | `1` |
+| `BOT_CONCURRENCY` | Max tasks at once | `20` |
+| `BOT_GUEST_PROFILES` | Guest Chrome profiles in the pool | `4` |
+| `BOT_MASTER_KEY` | Secret key — do not share or change | auto |
+| `BOT_API_TOKEN` | Optional token required for API calls | empty |
+
+After editing `.env`, restart the bot (close the `run.bat`
+window and double-click it again).
+
+---
+
+## Updating the bot
+
+1. Stop the bot (close the `run.bat` window).
+2. Replace the bot files with the new version. **Keep your
+   `.env` file and the `data` folder** — they hold your settings,
+   accounts, and profiles.
+3. Double-click `run.bat` again. If new packages are needed, it
+   installs them automatically. (If it does not, delete the
+   `.venv` folder and start again — first-run setup will repeat.)
+
+---
+
+## Common problems
+
+- **"Python was not found"** — Python is not installed, or the
+  "Add python.exe to PATH" box was not ticked. Reinstall Python
+  (Step 1) and tick that box.
+- **"Port 8765 is already in use"** — the bot is probably
+  already running in another window. Close the other window, or
+  change `BOT_PORT` in `.env`.
+- **Dashboard does not open** — make sure the `run.bat` window is
+  still open and shows no error, then open
+  `http://127.0.0.1:8765/` yourself.
+- **Chrome window opens but Best Buy looks stuck** — do not
+  click inside it; give it a minute. The task log in the
+  dashboard says what the bot is doing. If a task ends as
+  `NEEDS_MANUAL`, the log line explains why (for example a
+  captcha, a sign-in code, or a store with no pickup stock).
+- **"Please select a pickup location" / no stores** — that
+  product may not be available for pickup near that ZIP code.
+  Try another ZIP or delivery.
+- **Login asks for a code** — Best Buy sometimes emails/texts a
+  sign-in code. The dashboard account can be set up with an app
+  password for the mailbox so the bot can read the code itself;
+  otherwise complete the sign-in once by hand in the profile
+  Chrome window and the bot will reuse the session.
+- **Something else** — screenshot the `run.bat` window and the
+  task log from the dashboard, and send both for support. Never
+  send your `.env` file, passwords, or card details.
+
+---
+
+## macOS / Linux
+
+1. Install Python 3.11+ and Google Chrome.
+2. In a terminal, inside the bot folder:
+
+   ```bash
+   python3 -m venv .venv
+   .venv/bin/pip install -r requirements.txt
+   .venv/bin/playwright install chromium
    ```
 
-2. Start the bot: double-click `run.bat` (first run installs
-   everything) and keep that window open until the dashboard
-   loads at `http://127.0.0.1:8765/`.
-3. Open a **second terminal** in the same folder and run:
+3. Create `.env` with at least a master key:
 
-   ```bat
-   .venv\Scripts\python.exe scripts\guest_dryrun.py
+   ```bash
+   .venv/bin/python -c "from app.crypto import generate_key; print(generate_key())"
    ```
 
-   Options: `--fulfillment delivery` (default `pickup`),
-   `--sku 1498843`, `--port 8765`. If `BOT_API_TOKEN` is set in
-   `.env`, also set it in this terminal
-   (`set BOT_API_TOKEN=...`) or pass `--token ...`.
+   Put the printed key in `.env` as `BOT_MASTER_KEY=<key>`, plus
+   any settings from the table above.
+4. Start it:
 
-Success looks like: a Chrome window walks product → cart →
-checkout → Continue as Guest → guest form, stops **before**
-Place order (card never typed), and the script ends with
-`PASS: guest dry-run walked checkout...` and `orders=0`.
+   ```bash
+   set -a; source .env; set +a
+   .venv/bin/uvicorn app.main:app --host 127.0.0.1 --port 8765
+   ```
 
-If it ends with `BLOCKED`, send a screenshot of the full second
-terminal output plus the dashboard task log for that task. Do not
-send `.env` or any token. "Could not connect" means `run.bat`
-is not running yet — start it first, then re-run the script.
+   On a headless Linux server (no screen), also set
+   `BOT_HEADLESS=1` in `.env`. Note: Best Buy is stricter with
+   headless browsers and datacenter IPs — a normal Windows
+   machine with visible Chrome works best.
 
-## API for your site
+---
 
-Header `X-Api-Token: <BOT_API_TOKEN>` when a token is set.
-`POST /api/checkout` creates and starts a task, returns `task_id`
-+ `status_url`; poll `GET /api/checkout/{task_id}` for state,
-event log, and order number when placed.
+## Honest status
 
-### Account checkout, delivery (dry-run)
-
-```bash
-curl -X POST http://127.0.0.1:8765/api/checkout \
-  -H 'Content-Type: application/json' -H 'X-Api-Token: YOUR_TOKEN' \
-  -d '{"product_url":"https://www.bestbuy.com/site/example/1234567.p",
-       "quantity":1,"fulfillment":"delivery",
-       "checkout_mode":"account","account_id":1,
-       "dry_run":true,"max_price":499.99}'
-```
-
-### Account checkout, pickup (dry-run)
-
-```bash
-curl -X POST http://127.0.0.1:8765/api/checkout \
-  -H 'Content-Type: application/json' -H 'X-Api-Token: YOUR_TOKEN' \
-  -d '{"sku":"1234567","quantity":1,"fulfillment":"pickup",
-       "pickup_zip":"14201","pickup_store":"Store Name",
-       "checkout_mode":"account","account_id":1,
-       "dry_run":true,"max_price":499.99}'
-```
-
-Without ZIP/store the store already selected on the page is used
-(the response warns about this).
-
-### Guest checkout, delivery (dry-run)
-
-```bash
-curl -X POST http://127.0.0.1:8765/api/checkout \
-  -H 'Content-Type: application/json' -H 'X-Api-Token: YOUR_TOKEN' \
-  -d '{"sku":"1234567","quantity":1,"fulfillment":"delivery",
-       "checkout_mode":"guest","dry_run":true,"max_price":499.99,
-       "guest":{"email":"buyer@example.com","first_name":"Buyer",
-         "last_name":"Name","phone":"5551234567",
-         "address_line1":"123 Main Street","city":"Buffalo",
-         "state":"NY","zip":"14201","card_number":"....",
-         "card_expiry":"12/30","card_cvv":"..."}}'
-```
-
-### Guest checkout, pickup (dry-run)
-
-Same guest payload as above with `"fulfillment":"pickup"` and
-`"pickup_zip":"14201"` (address fields still required as card
-billing address). The pickup person defaults to the guest
-contact details; add `pickup_first_name`/`pickup_last_name`/
-`pickup_email`/`pickup_phone` inside `guest` when someone else
-picks up.
-
-Delivery speed: `"shipping_speed":"standard"` (default) or
-`"express"` — selects the matching radio on the Shipping
-details section; a requested express option that is not offered
-parks the task as `NEEDS_MANUAL` instead of silently shipping
-standard.
-
-### Rules built in
-
-- `dry_run` defaults to **true**: walks product → cart → checkout
-  → fulfillment → guest form, never types the card, never clicks
-  Place order.
-- Live run (`"dry_run":false`) **requires `max_price`**; unreadable
-  or over-limit total stops the bot before paying.
-- Any step that cannot find its button/field (guest entry, pickup
-  option/store, place order) parks the task as `NEEDS_MANUAL` with
-  a clear log instead of guessing. Captcha/security pages too.
-  Checkout renders two `Place order` buttons (main + summary);
-  the bot clicks the first visible one.
-- `"start":false` creates the task without running it.
-
-## Running costs
-
-- Your server (bot + Chrome; ~0.5–1 GB RAM per simultaneous
-  checkout, keep concurrency modest).
-- Residential proxies if Best Buy blocks your server IP (add in
-  dashboard; optional, often needed on datacenter IPs).
-- Optional captcha-solver account if enabled per profile.
-- No licence/subscription fee for the bot itself.
-
-## Not yet live-proven
-
-- Real place-order → order confirmation (account or guest).
-- Billing address input fields on live bestbuy.com: they render
-  only after clicking 'Add new' and were never captured;
-  wording-based, fixture-tested, and a live guest run parks as
-  `NEEDS_MANUAL` if they do not fill. There is no name-on-card
-  field and no same-as-shipping checkbox.
-  Live-captured 2026-12-24: guest entry ('Continue as Guest',
-  link or button), Contact info (Email address + Phone number,
-  both required), shipping-address labels, shipping speed
-  radios, 'Switch to pickup'/'Switch to shipping', pickup
-  person + Edit Pickup Person dialog, 'Card number' plus the
-  'Expiration date'/'Security code' fields revealed after
-  typing it, and the Billing address 'Add new' button. Raw id/class/data-* attributes were not capturable via
-  the browser view, so accessible-name (label/role) locators are
-  used instead, which Playwright supports natively.
-- Guest shipping can cost money (saw $5.49) where signed-in was
-  free: the max-price guard always uses the live cart/checkout
-  total, never an assumed-free-shipping total.
-- Per-store select button in the pickup store drawer (rows never
-  rendered during live capture; no match = `NEEDS_MANUAL`).
-- Running on your specific server/IP.
-- SKU-only product URLs (`/site/-/{sku}.p` form).
-
-Verify in order: dry-run account delivery → dry-run guest pickup
-→ one cheap live order with low `max_price`, watching the task log.
+Verified live on a real Windows PC (2026-12-27): guest pickup
+checkout end to end — product page, store selection, cart,
+contact info, billing, card entry, and clicking Place order —
+including with completely cleared cookies. A test card is
+declined at the final step by design, so a **real-card order
+confirmation has not been proven yet**. Account sign-in is
+proven; account saved-card payment and delivery checkout still
+need their first live confirmation. Best Buy can also block
+automated browsers or server IPs at any time — no bot can
+promise 100% success on every order.
