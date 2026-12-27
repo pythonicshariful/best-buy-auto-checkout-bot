@@ -1152,23 +1152,34 @@ class CheckoutWorker:
         # behind a dialog. Expand the section and fill inline
         # first; the Edit dialog is only a fallback.
         await self.session.dismiss_popups()
+        # Expand the Pickup details accordion (clicking the
+        # 'Pickup person' heading itself can collapse it).
         await self.session.click_label_patterns(
-            [r"store pickup person", r"^pickup person$"],
-            timeout_ms=3_000)
+            [r"^pickup details$"], timeout_ms=3_000)
         await asyncio.sleep(1)
-        inline_missing = []
-        for field in ("first_name", "last_name"):
-            value = person.get(field)
-            if not value:
-                inline_missing.append(field)
-                continue
-            filled = await self.session.fill_by_label(
-                PICKUP_PERSON_LABELS[field], str(value),
-                exact=True)
-            if not filled:
-                filled = await self._fill_field(field, value)
-            if not filled:
-                inline_missing.append(field)
+        inline_missing = ["first_name", "last_name"]
+        for _ in range(3):
+            still = []
+            for field in inline_missing:
+                value = person.get(field)
+                if not value:
+                    still.append(field)
+                    continue
+                filled = await self.session.fill_by_label(
+                    PICKUP_PERSON_LABELS[field], str(value),
+                    exact=True)
+                if not filled:
+                    filled = await self._fill_field(field, value)
+                if not filled:
+                    still.append(field)
+            inline_missing = still
+            if not inline_missing:
+                break
+            await asyncio.sleep(2)
+        self.db.log_event(
+            task["id"], None,
+            "pickup person inline fill missing: "
+            + (", ".join(inline_missing) or "none"))
         if not inline_missing:
             self.db.log_event(
                 task["id"], None,
@@ -1184,8 +1195,11 @@ class CheckoutWorker:
         missing = []
         for field, label in PICKUP_PERSON_LABELS.items():
             value = person.get(field)
-            if not value or not await self.session.fill_by_label(
-                    label, str(value), exact=True):
+            filled = bool(value) and await self.session.fill_by_label(
+                label, str(value), exact=True)
+            if not filled and value:
+                filled = await self._fill_field(field, value)
+            if not filled:
                 missing.append(field)
         if missing:
             raise NeedsManual(
