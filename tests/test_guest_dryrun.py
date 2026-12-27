@@ -14,7 +14,7 @@ def test_payload_is_guest_dry_run_with_guard():
     payload = guest_dryrun.build_payload("delivery", "1498843")
     assert payload["checkout_mode"] == "guest"
     assert payload["dry_run"] is True
-    assert payload["max_price"] == 30
+    assert payload["max_price"] is None  # dry-run: no price cap
     assert payload["sku"] == "1498843"
     assert payload["fulfillment"] == "delivery"
     assert "pickup_zip" not in payload

@@ -488,7 +488,9 @@ document.getElementById("guest-test-form")
       fulfillment,
       checkout_mode: "guest",
       dry_run: true,
-      max_price: 30,
+      // Dry-run never orders, so no price cap: any
+      // product (even an $850 laptop) can be test-walked.
+      max_price: null,
       guest: {
         email: "test@example.com",
         first_name: "Test",
