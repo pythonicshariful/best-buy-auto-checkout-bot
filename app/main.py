@@ -460,6 +460,14 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         data["running_tasks"] = scheduler.running_count
         return data
 
+    @app.post("/api/guest/clear-cookies",
+              dependencies=[Depends(require_token)])
+    async def guest_clear_cookies() -> dict:
+        """Next guest task clears its profile cookies first."""
+        db.set_setting("guest_clear_cookies", "1")
+        return {"ok": True,
+                "message": "next guest task will clear cookies"}
+
     @app.post("/api/accounts", dependencies=[Depends(require_token)])
     def add_account(body: AccountIn) -> dict:
         try:

@@ -550,6 +550,10 @@ document.getElementById("guest-test-form")
     showLog();
     setMsg("guest-test-msg", "Test cholche, opekkha koro…");
     try {
+      if (document.getElementById("guest-clear-cookies").checked) {
+        await postJSON("/api/guest/clear-cookies", {});
+        lines.push("Guest cookie clear hobe test-er age.");
+      }
       const created = await postJSON("/api/checkout", body);
       const taskId = created.task_id;
       if (!taskId) throw new Error("task toiri hoyni / no task id");

@@ -425,6 +425,16 @@ class CheckoutWorker:
                 f"({self.settings.cdp_url}); using that profile's "
                 "own sign-in, proxy/session-vault not applied")
         await self.session.start()
+        if is_guest_task(task) and self.db.get_setting(
+                "guest_clear_cookies") == "1":
+            # Operator-requested fresh-cookie test (2026-12-27):
+            # clear guest profile cookies once, then consume flag.
+            self.db.set_setting("guest_clear_cookies", "0")
+            await self.session.clear_cookies()
+            self.db.log_event(
+                task["id"], None,
+                "guest cookies cleared before test "
+                "(operator request)")
         product = self._product(task)
         if product["url"].startswith("http"):
             # Warm up on the home page first: landing directly on a
