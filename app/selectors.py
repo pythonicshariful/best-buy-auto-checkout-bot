@@ -201,8 +201,16 @@ CONTINUE_NAMES = [r"continue to payment", r"continue to review",
 
 # Guest fields. Exact live-captured label first (worker tries
 # fill_by_label exact, then non-exact), CSS fallbacks after.
-# Expiry/security-code exact labels captured; billing
-# input labels remain UNVERIFIED behind 'Add new' (see above).
+# LIVE-CAPTURED 2026-12-27 (guest checkout /checkout/c/standard,
+# test card typed then cleared, no order): Payment method shows
+# ONLY textbox 'Card number' first; typing it reveals textbox
+# 'Expiration date' (MM/YY), textbox 'Security code' (CVV),
+# h4 'Billing address' INLINE (no 'Add new' in this render),
+# textbox 'First name'/'Last name', combobox 'Address'
+# (autocomplete), button '+ Add Apt #, Suite, Floor (optional)'
+# -> textbox accessible name 'addressLine2', textbox 'City',
+# combobox 'State' (2-letter codes), textbox 'ZIP code'.
+# No name-on-card, no same-as checkbox. Button 'Place order'.
 # (Account checkout payment section IS live-captured: heading
 # 'Payment method', saved card masked, textbox 'Security code'
 # required, 'Place order' button twice with that exact text.)
@@ -211,8 +219,9 @@ GUEST_FIELD_LABELS = {
     "first_name": ["First name"],
     "last_name": ["Last name"],
     "phone": ["Phone number", "Phone"],
-    "address_line1": ["Street address", "Address line 1", "Address"],
-    "address_line2": ["Apartment, suite, unit, floor, etc. (optional)",
+    "address_line1": ["Address", "Street address", "Address line 1"],
+    "address_line2": ["addressLine2",
+                      "Apartment, suite, unit, floor, etc. (optional)",
                       "Address line 2", "Apt, suite, etc. (optional)"],
     "city": ["City"],
     "state": ["State"],
@@ -233,7 +242,8 @@ GUEST_FIELD_CSS = {
     "phone": ["input[type='tel']", "input[autocomplete='tel']"],
     "address_line1": ["input[autocomplete='address-line1']",
                       "input[name*='address' i]"],
-    "address_line2": ["input[autocomplete='address-line2']"],
+    "address_line2": ["input[name='addressLine2']",
+                      "input[autocomplete='address-line2']"],
     "city": ["input[autocomplete='address-level2']",
              "input[name*='city' i]"],
     "state": ["select[autocomplete='address-level1']",

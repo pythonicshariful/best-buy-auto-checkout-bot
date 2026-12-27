@@ -1237,9 +1237,18 @@ class CheckoutWorker:
                     missing.append(field)
             return missing
 
+        # Apt field hides behind '+ Add Apt #, Suite, Floor
+        # (optional)' (live 2026-12-27); reveal it first when an
+        # address_line2 value was supplied.
+        if details.get("address_line2"):
+            await self.session.click_by_names(
+                [r"add apt"], timeout_ms=3_000)
+            await asyncio.sleep(1)
         missing = await fill_all()
         if missing:
-            # Fields render only after 'Add new' (live-captured).
+            # Older render: fields behind 'Add new'. The
+            # 2026-12-27 render shows billing inline after the
+            # card number is typed, with no 'Add new'.
             if await self.session.click_by_names([r"^add new$"]):
                 await asyncio.sleep(1.5)
                 missing = await fill_all()
