@@ -467,10 +467,20 @@ document.getElementById("kill").addEventListener("click", async () => {
 // toggle exists here on purpose). Uses harmless test details; the
 // bot stops before Place order and never types the card.
 let guestTestRunning = false;
+let guestTestLive = false;
+document.getElementById("guest-live-btn")
+  .addEventListener("click", () => { guestTestLive = true; });
+document.getElementById("guest-test-btn")
+  .addEventListener("click", () => { guestTestLive = false; });
 document.getElementById("guest-test-form")
   .addEventListener("submit", async ev => {
     ev.preventDefault();
     if (guestTestRunning) return;
+    const live = guestTestLive;
+    if (live && !confirm(
+        "LIVE test: bot test card diye Place order click korbe. " +
+        "Payment decline hobe, order hobe na. Max price $30 guard. " +
+        "Chalabo?")) return;
     const product = document.getElementById("guest-test-product")
       .value.trim();
     const fulfillment =
@@ -487,10 +497,11 @@ document.getElementById("guest-test-form")
       quantity: 1,
       fulfillment,
       checkout_mode: "guest",
-      dry_run: true,
-      // Dry-run never orders, so no price cap: any
-      // product (even an $850 laptop) can be test-walked.
-      max_price: null,
+      dry_run: !live,
+      // Dry-run: no price cap, any product can be walked.
+      // Live test card run: $30 guard so a wrong/expensive
+      // product can never be ordered by mistake.
+      max_price: live ? 30 : null,
       guest: {
         email: "test@example.com",
         first_name: "Test",
