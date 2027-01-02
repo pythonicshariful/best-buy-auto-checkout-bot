@@ -1,0 +1,20 @@
+<!doctype html><html><head><title>Checkout</title></head><body>
+<h1>Checkout</h1>
+<h2>Delivery Address</h2>
+<label>First Name * <input autocomplete="given-name"></label>
+<label>Last Name * <input autocomplete="family-name"></label>
+<label>Address 1 * <input autocomplete="address-line1"></label>
+<label>Address 2 <input autocomplete="address-line2"></label>
+<label>City * <input autocomplete="address-level2"></label>
+<label for="state">State *</label>
+<select id="state"><option value="">Select</option>
+<option value="NY">New York</option></select>
+<label>ZIP Code * <input autocomplete="postal-code"></label>
+<label>Phone Number * <input type="tel"></label>
+<button onclick="document.getElementById('verify').style.display='block'">CONTINUE TO DELIVERY METHOD</button>
+<div id="verify" style="display:none">
+<h2>Verify Your Address</h2>
+<p>We could not verify this address.</p>
+<button>EDIT ADDRESS</button>
+</div>
+</body></html>

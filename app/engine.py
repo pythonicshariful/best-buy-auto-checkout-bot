@@ -124,6 +124,10 @@ class MultiAccountEngine:
             concurrency = clamp_concurrency(concurrency,
                                             self.settings.concurrency)
         batch_id = self.db.create_batch(product_id, dry_run, concurrency)
+        row = self.db.conn.execute(
+            "SELECT site FROM products WHERE id=?",
+            (product_id,)).fetchone()
+        product_site = (row["site"] if row else "bestbuy") or "bestbuy"
         task_ids, skipped = [], []
         # One task per account per batch, even if the caller repeats
         # ids (group + explicit list overlaps happen at 5,000 scale).
@@ -133,7 +137,7 @@ class MultiAccountEngine:
                 continue
             task_id = self.db.create_task(
                 product_id, account_id, dry_run=dry_run, priority=priority,
-                payment_method=payment_method)
+                payment_method=payment_method, site=product_site)
             self.db.add_task_to_batch(batch_id, task_id)
             task_ids.append(task_id)
         return BatchPlan(batch_id=batch_id, task_ids=task_ids,

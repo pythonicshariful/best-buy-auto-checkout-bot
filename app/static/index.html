@@ -3,12 +3,12 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Best Buy Bot — Local Dashboard</title>
+  <title>Checkout Bot — Best Buy &amp; P.C. Richard</title>
   <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <header>
-    <h1>Best Buy Bot</h1>
+    <h1>Checkout Bot — Best Buy &amp; P.C. Richard</h1>
     <span id="mode" class="badge">loading…</span>
     <button id="launch-chrome" type="button">Launch real Chrome (attach mode)</button>
     <button id="kill" class="danger">Kill switch</button>
@@ -29,7 +29,13 @@
       (Dry-run test.)
     </p>
     <form id="guest-test-form" class="inline">
-      <label>Product link or SKU
+      <label>Store
+        <select name="site" id="guest-test-site">
+          <option value="bestbuy" selected>Best Buy</option>
+          <option value="pcrichard">P.C. Richard &amp; Son</option>
+        </select>
+      </label>
+      <label>Product link, SKU or model number
         <input name="product" id="guest-test-product" required
                value="1498843"
                placeholder="1498843 or https://www.bestbuy.com/...">
@@ -58,7 +64,7 @@
     <h2>Chrome profiles</h2>
     <p>Add as many named Chrome profiles as you like. Each launches
        in its own folder/port, with its own proxy and captcha solver;
-       sign in to Best Buy once per profile. Dry-runs attach to the
+       sign in to the store (Best Buy or P.C. Richard) once per profile. Dry-runs attach to the
        most recently launched profile.</p>
     <form id="max-open-form" class="inline">
       <label>Max open profiles at once
@@ -103,19 +109,25 @@
     <div class="panel">
       <h2>Add account</h2>
       <form id="account-form">
+        <label>Store
+          <select name="site" id="account-site">
+            <option value="bestbuy" selected>Best Buy</option>
+            <option value="pcrichard">P.C. Richard &amp; Son</option>
+          </select>
+        </label>
         <label>Email
           <input name="email" type="email" required placeholder="buyer@example.com">
         </label>
         <label>Password (stored encrypted)
           <input name="password" type="password" autocomplete="new-password"
-                 placeholder="Best Buy account password">
+                 placeholder="store account password">
         </label>
         <label>Group
           <input name="group_name" value="default">
         </label>
         <label>IMAP email for OTP (blank = same email)
           <input name="imap_username" type="email"
-                 placeholder="mailbox that receives Best Buy codes">
+                 placeholder="mailbox that receives sign-in codes">
         </label>
         <label>Gmail app password for IMAP OTP (stored encrypted)
           <input name="imap_app_password" type="password"
@@ -141,15 +153,21 @@
     <div class="panel">
       <h2>Add product</h2>
       <form id="product-form">
+        <label>Store
+          <select name="site" id="product-site">
+            <option value="bestbuy" selected>Best Buy</option>
+            <option value="pcrichard">P.C. Richard &amp; Son</option>
+          </select>
+        </label>
         <label>Product URL
           <input name="url" type="url" required
-                 placeholder="https://www.bestbuy.com/site/...">
+                 placeholder="https://www.bestbuy.com/site/... or https://www.pcrichard.com/...">
         </label>
         <label>Title
           <input name="title" placeholder="e.g. MacBook Air M4">
         </label>
         <div class="row">
-          <label>SKU
+          <label>SKU / model number
             <input name="sku" placeholder="optional">
           </label>
           <label>Max price ($)
@@ -184,9 +202,9 @@
       <form id="edit-account-form" hidden>
         <h3 id="edit-account-title">Edit account</h3>
         <input type="hidden" name="id">
-        <label>Best Buy email
+        <label>Account email
           <input name="email" type="email" required></label>
-        <label>Best Buy password (blank = keep existing)
+        <label>Account password (blank = keep existing)
           <input name="password" type="password"
                  autocomplete="new-password"></label>
         <label>IMAP email for OTP (blank = same email)
@@ -207,15 +225,15 @@
         <p class="msg" id="edit-account-msg"></p>
       </form>
       <table>
-        <thead><tr><th>ID</th><th>Email</th><th>Group</th><th>Status</th><th>Session</th><th>Login</th><th>Actions</th></tr></thead>
-        <tbody id="accounts"><tr><td colspan="7">No accounts yet</td></tr></tbody>
+        <thead><tr><th>ID</th><th>Store</th><th>Email</th><th>Group</th><th>Status</th><th>Session</th><th>Login</th><th>Actions</th></tr></thead>
+        <tbody id="accounts"><tr><td colspan="8">No accounts yet</td></tr></tbody>
       </table>
     </div>
     <div class="panel">
       <h2>Products</h2>
       <table>
-        <thead><tr><th>ID</th><th>Title / URL</th><th>SKU</th><th>Max $</th><th>Qty</th><th></th></tr></thead>
-        <tbody id="products"><tr><td colspan="6">No products yet</td></tr></tbody>
+        <thead><tr><th>ID</th><th>Store</th><th>Title / URL</th><th>SKU / model</th><th>Max $</th><th>Qty</th><th></th></tr></thead>
+        <tbody id="products"><tr><td colspan="7">No products yet</td></tr></tbody>
       </table>
     </div>
   </section>
@@ -305,8 +323,8 @@
   <section>
     <h2>Tasks</h2>
     <table>
-      <thead><tr><th>ID</th><th>Product</th><th>Account</th><th>State</th><th>Dry-run</th><th>Created</th><th></th></tr></thead>
-      <tbody id="tasks"><tr><td colspan="7">No tasks yet</td></tr></tbody>
+      <thead><tr><th>ID</th><th>Store</th><th>Product</th><th>Account</th><th>State</th><th>Dry-run</th><th>Created</th><th></th></tr></thead>
+      <tbody id="tasks"><tr><td colspan="8">No tasks yet</td></tr></tbody>
     </table>
   </section>
 

@@ -28,6 +28,7 @@ from .config import Settings
 from .crypto import SecretBox
 from .db import Database
 from .imap_service import ImapConfig, ImapService
+from . import pcrichard_selectors as pc
 from .monitor import QueueState, detect_queue_state
 from .paypal_queue import PayPalQueue
 from .proxy_manager import Proxy, ProxyManager
@@ -81,6 +82,12 @@ def verify_cart(cart: CartSnapshot, expected_sku: str | None,
 
 def is_guest_task(task: dict) -> bool:
     return (task.get("checkout_mode") or "account") == "guest"
+
+
+def task_site(task: dict) -> str:
+    """Store for this task; old tasks (pre-site column) are
+    Best Buy, which stays the default everywhere."""
+    return (task.get("site") or "bestbuy").strip().lower()
 
 
 # Guest profile pool: one lock per reusable on-disk profile slot,
@@ -194,6 +201,9 @@ class CheckoutWorker:
         Fixture (file:) URLs keep the plain single goto."""
         assert self.session is not None
         url = product["url"]
+        if task_site(task) == "pcrichard":
+            await self._pc_goto_product(task, product)
+            return
         if not url.startswith("http"):
             await self.session.goto(url)
             return
@@ -455,8 +465,10 @@ class CheckoutWorker:
             # Warm up on the home page first: landing directly on a
             # product URL with a fresh profile is what the edge stalls
             # (live 2026-12-17). A failed warm-up is not fatal.
+            home_url = (pc.HOME_URL if task_site(task) == "pcrichard"
+                        else "https://www.bestbuy.com/")
             try:
-                await self.session.goto("https://www.bestbuy.com/")
+                await self.session.goto(home_url)
                 # Fresh cookies -> country chooser; pick US first.
                 await self.session.dismiss_popups()
                 # Give bot-protection scripts time to run and set
@@ -483,14 +495,19 @@ class CheckoutWorker:
             # signs in); if it does, drop cookies and re-warm.
             if is_guest_task(task):
                 try:
-                    if "Hi," in await self.session.page_text():
+                    page_now = await self.session.page_text()
+                    signed_in = (
+                        any(m in page_now.lower()
+                            for m in pc.SIGNED_IN_MARKERS)
+                        if task_site(task) == "pcrichard"
+                        else "Hi," in page_now)
+                    if signed_in:
                         self.db.log_event(
                             task["id"], None,
                             "guest profile was signed in; clearing "
                             "cookies to stay guest")
                         await self.session.clear_cookies()
-                        await self.session.goto(
-                            "https://www.bestbuy.com/", attempts=1)
+                        await self.session.goto(home_url, attempts=1)
                         await asyncio.sleep(3)
                 except Exception as exc:
                     self.db.log_event(
@@ -508,7 +525,10 @@ class CheckoutWorker:
         # A failed login parks the task instead of silently
         # continuing signed out.
         if product["url"].startswith("http") and not is_guest_task(task):
-            await self._ensure_logged_in(task)
+            if task_site(task) == "pcrichard":
+                await self._pc_ensure_logged_in(task)
+            else:
+                await self._ensure_logged_in(task)
         await self._goto_product(task, product)
         await self._fail_if_manual(task)
 
@@ -604,6 +624,13 @@ class CheckoutWorker:
         assert self.session is not None
         if is_guest_task(task):
             return True  # guest never signs in
+        if task_site(task) == "pcrichard":
+            # P.C. Richard sign-in runs in restore_session and at
+            # checkout; here only handle a sign-in wall in front
+            # of us right now.
+            if await self.session.kind() is PageKind.SIGNIN:
+                await self._pc_fill_email_password(task)
+            return True
         kind = await self.session.kind()
         if kind is not PageKind.SIGNIN:
             return True
@@ -725,6 +752,8 @@ class CheckoutWorker:
 
     async def add_to_cart(self, task: dict) -> CartSnapshot:
         assert self.session is not None and self.session.page is not None
+        if task_site(task) == "pcrichard":
+            return await self._pc_add_to_cart(task)
         product = self._product(task)
         # Clear leftover cart items first (live 2026-12-22:
         # badge grew to 4, total over max price).
@@ -860,6 +889,9 @@ class CheckoutWorker:
 
     async def checkout_and_address(self, task: dict) -> None:
         assert self.session is not None
+        if task_site(task) == "pcrichard":
+            await self._pc_checkout(task)
+            return
         if is_guest_task(task):
             await self._guest_checkout(task)
             return
@@ -915,6 +947,12 @@ class CheckoutWorker:
     async def select_fulfillment(self, task: dict,
                                  required: bool) -> bool:
         assert self.session is not None
+        if task_site(task) == "pcrichard":
+            # P.C. Richard fulfillment is chosen on the product
+            # page (best effort) and again, required, at checkout
+            # in _pc_checkout; Best Buy switch-button logic must
+            # never click around on a P.C. Richard page.
+            return True
         fulfillment = task.get("fulfillment")
         if not fulfillment:
             return True
@@ -1120,25 +1158,32 @@ class CheckoutWorker:
             raise NeedsManual(
                 "guest details could not be decrypted") from exc
 
-    async def _fill_field(self, field: str, value) -> bool:
+    async def _fill_field(self, field: str, value,
+                          labels_map: dict | None = None,
+                          css_map: dict | None = None) -> bool:
         assert self.session is not None
+        labels_map = labels_map or GUEST_FIELD_LABELS
+        css_map = css_map or GUEST_FIELD_CSS
         if value is None or str(value) == "":
             return True  # optional/empty: nothing to fill
         if field == "state":
-            # Live: combobox 'State', native select of state codes.
-            if await self.session.select_by_label("State", str(value)):
-                return True
-            if await self.session.select_by_label(
-                    "State", str(value), exact=False):
-                return True
-        for label in GUEST_FIELD_LABELS.get(field, []):
+            # Live Best Buy: combobox 'State', native select of
+            # state codes. P.C. Richard label pending capture.
+            for state_label in labels_map.get("state", ["State"]):
+                if await self.session.select_by_label(
+                        state_label, str(value)):
+                    return True
+                if await self.session.select_by_label(
+                        state_label, str(value), exact=False):
+                    return True
+        for label in labels_map.get(field, []):
             # Exact live-captured label first, then looser match.
             if await self.session.fill_by_label(
                     label, str(value), exact=True):
                 return True
             if await self.session.fill_by_label(label, str(value)):
                 return True
-        css = GUEST_FIELD_CSS.get(field, [])
+        css = css_map.get(field, [])
         if field == "state":
             if await self.session.select_first(css, str(value)):
                 return True
@@ -1159,7 +1204,9 @@ class CheckoutWorker:
         return await self.session.fill_js(keywords, str(value))
 
     async def _fill_guest_fields(self, task: dict, details: dict,
-                                 fields: list[str]) -> list[str]:
+                                 fields: list[str],
+                                 labels_map: dict | None = None,
+                                 css_map: dict | None = None) -> list[str]:
         """Fill the named guest fields; return names not filled.
         Field NAMES may be logged; values -- above all card
         number/CVV -- are never logged."""
@@ -1170,7 +1217,8 @@ class CheckoutWorker:
                 if field not in ("address_line2", "card_name"):
                     missing.append(field + " (not supplied)")
                 continue
-            if not await self._fill_field(field, value):
+            if not await self._fill_field(field, value,
+                                          labels_map, css_map):
                 missing.append(field)
         if missing:
             self.db.log_event(
@@ -1289,7 +1337,9 @@ class CheckoutWorker:
                           "Person dialog")
 
     async def _fill_billing_address(self, task: dict,
-                                    details: dict) -> None:
+                                    details: dict,
+                                    labels_map: dict | None = None,
+                                    css_map: dict | None = None) -> None:
         """Billing address section (live-captured heading + 'Add
         new' button; input fields behind 'Add new' UNVERIFIED).
         No same-as-shipping checkbox exists live. Billing labels
@@ -1313,10 +1363,16 @@ class CheckoutWorker:
                     continue
                 filled = False
                 if field == "state":
-                    filled = await self.session.select_by_label(
-                        "State", str(value), last=True)
+                    for state_label in (labels_map
+                                        or GUEST_FIELD_LABELS).get(
+                                            "state", ["State"]):
+                        filled = await self.session.select_by_label(
+                            state_label, str(value), last=True)
+                        if filled:
+                            break
                 if not filled:
-                    for label in GUEST_FIELD_LABELS.get(field, []):
+                    for label in (labels_map
+                                  or GUEST_FIELD_LABELS).get(field, []):
                         if await self.session.fill_by_label(
                                 label, str(value), exact=True,
                                 last=True):
@@ -1529,6 +1585,8 @@ class CheckoutWorker:
         false; re-checks the max-price guard on the checkout total
         immediately before clicking."""
         assert self.session is not None
+        if task_site(task) == "pcrichard":
+            return await self._pc_place_order(task, "guest")
         product = self._product(task)
         total = parse_price(await self.session.page_text())
         max_price = product.get("max_price")
@@ -1631,6 +1689,8 @@ class CheckoutWorker:
         click Place order (live selector operator
         2026-12-24 data-track Place your Order)."""
         assert self.session is not None
+        if task_site(task) == "pcrichard":
+            return await self._pc_place_order(task, "account")
         account = self._account(task)
         cvv = None
         if account.get("card_cvv_enc") and self.box:
@@ -1669,6 +1729,10 @@ class CheckoutWorker:
 
     async def paypal_confirm(self, task: dict) -> str:
         assert self.session is not None
+        if task_site(task) == "pcrichard":
+            raise NeedsManual(
+                "PayPal is not supported for P.C. Richard "
+                "checkout; use a card")
 
         async def _confirm() -> str:
             assert self.session is not None
@@ -1733,6 +1797,945 @@ class CheckoutWorker:
             raise NeedsManual("order confirmation not seen after PayPal")
 
         return await self.paypal_queue.confirm(_confirm)
+
+    # -- P.C. Richard & Son (pcrichard.com) ---------------------------
+    # Mirrors the Best Buy flow structure (product -> cart verify ->
+    # checkout -> place order) with selectors from
+    # app/pcrichard_selectors.py, live-captured 2027-01-02 (no
+    # order/payment/sign-in during capture). Still unverified:
+    # account saved cards, exact Place Order button text, card
+    # iframe vs main page. Every step fails closed as NEEDS_MANUAL
+    # with the tab left open instead of guessing.
+    async def _pc_fail_if_blocked(self, task: dict) -> None:
+        """403 / 'Web Page Blocked' page: park, never hammer."""
+        assert self.session is not None
+        text = (await self.session.page_text()).lower()
+        if any(m in text for m in pc.BLOCK_MARKERS):
+            raise NeedsManual(
+                "P.C. Richard showed a block page (403 / Web "
+                "Page Blocked); tab left open, not retrying — "
+                "wait and try again later or check the IP/proxy")
+        await self._fail_if_manual(task)
+
+    async def _pc_dismiss_popups(self, task: dict) -> None:
+        assert self.session is not None
+        clicked = await self.session.click_by_names(
+            pc.POPUP_CLOSE_NAMES, timeout_ms=1_500)
+        if clicked:
+            self.db.log_event(task["id"], None,
+                              "P.C. Richard popup/banner dismissed")
+            await asyncio.sleep(1)
+
+    async def _pc_set_zip(self, task: dict, zip_code) -> bool:
+        """Set location ZIP via the CHANGE -> 'Change your
+        location' modal (placeholder 'Enter ZIP Code', UPDATE).
+        Falls back to a direct ZIP field when no CHANGE exists."""
+        assert self.session is not None
+        if not zip_code:
+            return False
+        opened = await self.session.click_by_names(
+            pc.CHANGE_LOCATION_NAMES, timeout_ms=2_000)
+        if opened:
+            await asyncio.sleep(1.5)
+        filled = await self.session.fill_first(
+            ["input[placeholder*='Enter ZIP Code' i]"],
+            str(zip_code))
+        if not filled:
+            for label in pc.ZIP_LABELS:
+                filled = await self.session.fill_by_label(
+                    label, str(zip_code), exact=True)
+                if filled:
+                    break
+        if not filled:
+            filled = await self.session.fill_first(
+                pc.ZIP_CSS, str(zip_code))
+        if not filled:
+            if opened:
+                await self.session.press_escape()
+            return False
+        clicked = await self.session.click_by_names(
+            pc.ZIP_UPDATE_NAMES, timeout_ms=3_000)
+        await asyncio.sleep(2)
+        self.db.log_event(
+            task["id"], None,
+            f"P.C. Richard ZIP set to {zip_code} "
+            f"(update clicked={clicked})")
+        return True
+
+    async def _pc_goto_product(self, task: dict,
+                               product: dict) -> None:
+        """Product page by link, or model search -> result click."""
+        assert self.session is not None and self.session.page
+        await self.session.goto(product["url"])
+        await asyncio.sleep(2)
+        await self._pc_fail_if_blocked(task)
+        await self._pc_dismiss_popups(task)
+        text = await self.session.page_text()
+        if "add to cart" in text.lower():
+            return
+        # Search-results landing (/search?q={model}): click the
+        # result whose link/text contains the exact model. Never
+        # click a different model's result.
+        model = str(product.get("sku") or "").strip()
+        if model:
+            page = self.session.page
+            for selector in (f"a[href*='{model}' i]",
+                             f"a:has-text('{model}')"):
+                try:
+                    loc = page.locator(selector).first
+                    if await loc.count() and await loc.is_visible():
+                        await loc.click(timeout=10_000)
+                        await asyncio.sleep(2)
+                        await self._pc_fail_if_blocked(task)
+                        await self._pc_dismiss_popups(task)
+                        self.db.log_event(
+                            task["id"], None,
+                            f"P.C. Richard search result opened "
+                            f"for model {model} url={page.url}")
+                        return
+                except NeedsManual:
+                    raise
+                except Exception:
+                    continue
+            raise NeedsManual(
+                f"P.C. Richard: no product result found for "
+                f"model {model}; human needed")
+        raise NeedsManual(
+            "P.C. Richard product page did not show an "
+            "ADD TO CART button; human needed")
+
+    async def _pc_fill_email_password(self, task: dict,
+                                      email_last: bool = False
+                                      ) -> None:
+        """Email (+ password when shown). Checkoutlogin has two
+        'Email Address *' fields: returning first, guest last.
+        /login is email-first: CONTINUE reveals the password."""
+        assert self.session is not None
+        account = self._account(task)
+        password = None
+        if account.get("password_enc") and self.box:
+            password = self.box.decrypt(account["password_enc"])
+        if not password:
+            raise NeedsManual(
+                "P.C. Richard sign-in required but no password "
+                "saved in the dashboard for this account")
+        filled = False
+        for label in pc.EMAIL_LABELS:
+            filled = await self.session.fill_by_label(
+                label, account["email"], exact=True,
+                last=email_last)
+            if filled:
+                break
+        if not filled:
+            filled = await self.session.fill_first(
+                pc.EMAIL_CSS, account["email"])
+        if not filled:
+            raise NeedsManual(
+                "P.C. Richard sign-in email field not found")
+        # Password may only appear after CONTINUE (email-first).
+        for _ in range(2):
+            filled = False
+            for label in pc.PASSWORD_LABELS:
+                filled = await self.session.fill_by_label(
+                    label, password, exact=True)
+                if filled:
+                    break
+            if not filled:
+                filled = await self.session.fill_first(
+                    pc.PASSWORD_CSS, password)
+            if filled:
+                break
+            if not await self.session.click_by_names(
+                    pc.CONTINUE_NAMES, timeout_ms=3_000):
+                break
+            await asyncio.sleep(2)
+        if not filled:
+            raise NeedsManual(
+                "P.C. Richard sign-in password field not found")
+        clicked = await self.session.click_by_names(pc.SIGNIN_NAMES)
+        if not clicked:
+            clicked = await self.session.click_by_names(
+                pc.CONTINUE_NAMES, timeout_ms=3_000)
+        if not clicked:
+            raise NeedsManual(
+                "P.C. Richard SIGN IN button not found")
+        await asyncio.sleep(3)
+        await self._pc_fail_if_blocked(task)
+        text = (await self.session.page_text()).lower()
+        for marker in pc.SIGNIN_ERROR_MARKERS:
+            if marker in text:
+                raise NeedsManual(
+                    "P.C. Richard sign-in rejected; check the "
+                    "account email/password in the dashboard")
+        self.db.log_event(task["id"], None,
+                          "P.C. Richard sign-in submitted")
+
+    async def _pc_ensure_logged_in(self, task: dict) -> bool:
+        """Account profile: strong signed-in markers -> through;
+        else email-first sign-in at /login?rurl=1."""
+        assert self.session is not None
+        text = (await self.session.page_text()).lower()
+        if any(m in text for m in pc.SIGNED_IN_MARKERS):
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard profile already signed in")
+            return True
+        self.db.log_event(
+            task["id"], None,
+            "P.C. Richard profile signed out; signing in")
+        await self.session.goto(pc.SIGNIN_URL, attempts=1)
+        await asyncio.sleep(2)
+        await self._pc_fail_if_blocked(task)
+        await self._pc_dismiss_popups(task)
+        await self._pc_fill_email_password(task)
+        text = (await self.session.page_text()).lower()
+        if any(m in text for m in pc.SIGNED_IN_MARKERS) \
+                or "sign in" not in text:
+            self.db.log_event(task["id"], None,
+                              "P.C. Richard login confirmed")
+            return True
+        raise NeedsManual(
+            "P.C. Richard login not confirmed; stopping "
+            "before the product page")
+
+    async def _pc_decline_upsells(self, task: dict) -> None:
+        """Decline warranty/protection upsells if one appears
+        (none seen live: protection is only a 'Learn More' link
+        in cart, never auto-added). Only clicks while upsell
+        wording is on the page."""
+        assert self.session is not None
+        for _ in range(3):
+            text = (await self.session.page_text()).lower()
+            if not any(m in text for m in pc.UPSELL_MARKERS):
+                return
+            clicked = await self.session.click_by_names(
+                pc.UPSELL_DECLINE_NAMES, timeout_ms=3_000)
+            if not clicked:
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard upsell shown but no decline "
+                    "option matched; cart verify will judge")
+                return
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard warranty/protection upsell declined")
+            await asyncio.sleep(1.5)
+
+    async def _pc_add_to_cart(self, task: dict) -> CartSnapshot:
+        assert self.session is not None and self.session.page
+        product = self._product(task)
+        model = str(product.get("sku") or "").strip()
+        quantity = int(product.get("quantity") or 1)
+        # Clear leftover cart items first (a leftover item would
+        # break qty/total verification).
+        if product["url"].startswith("http"):
+            try:
+                await self.session.goto(pc.CART_URL, attempts=1)
+                await asyncio.sleep(2)
+                await self._pc_fail_if_blocked(task)
+                for _ in range(10):
+                    removed = await self.session.click_by_names(
+                        pc.REMOVE_NAMES, timeout_ms=2_000)
+                    if not removed:
+                        break
+                    await asyncio.sleep(1.5)
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard cart cleared before add")
+            except NeedsManual:
+                raise
+            except Exception as exc:
+                self.db.log_event(
+                    task["id"], None,
+                    f"P.C. Richard cart clear skipped: {exc}")
+            await self._pc_goto_product(task, product)
+        snapshot = CartSnapshot(sku=model or None, quantity=0,
+                                total=None)
+        for cycle in range(2):
+            text = await self.session.page_text()
+            lowered = text.lower()
+            if any(m in lowered for m in pc.OUT_OF_STOCK_MARKERS) \
+                    and "add to cart" not in lowered:
+                raise NeedsManual(
+                    "P.C. Richard product is out of stock / "
+                    "not available online")
+            # Wrong-product guard: requested model must be on the
+            # page ("Item # X | Model # X") or in its URL.
+            if model and model.lower() not in lowered \
+                    and model.lower() not in \
+                    self.session.page.url.lower():
+                raise NeedsManual(
+                    f"P.C. Richard product page does not show "
+                    f"model {model}; refusing to add a "
+                    "different product")
+            price = parse_price(text)
+            self.db.log_event(
+                task["id"], None,
+                f"P.C. Richard product verified model="
+                f"{model or '-'} price={price} qty={quantity}")
+            # Qty steppers can be disabled in cart (live), so set
+            # quantity here on the product page spinbutton.
+            if quantity > 1:
+                filled = False
+                for label in pc.QUANTITY_LABELS:
+                    filled = await self.session.fill_by_label(
+                        label, str(quantity), exact=True)
+                    if filled:
+                        break
+                if not filled:
+                    filled = await self.session.fill_first(
+                        pc.QUANTITY_CSS, str(quantity))
+                if not filled:
+                    raise NeedsManual(
+                        "P.C. Richard quantity spinbutton not "
+                        f"found; cannot set quantity {quantity}")
+            # Location ZIP pre-set (product box "Delivery to
+            # {ZIP} / CHANGE"); cart re-checks it as required.
+            zip_code = task.get("pickup_zip")
+            if zip_code and product["url"].startswith("http"):
+                await self._pc_set_zip(task, zip_code)
+            clicked = await self.session.click_by_names(
+                pc.ADD_TO_CART_NAMES)
+            if not clicked:
+                clicked = await self.session.click_css(
+                    pc.ADD_TO_CART_CSS)
+            if not clicked:
+                raise NeedsManual(
+                    "P.C. Richard ADD TO CART button not found")
+            self.db.log_event(task["id"], None,
+                              "P.C. Richard ADD TO CART clicked")
+            await asyncio.sleep(2.5)
+            await self._pc_fail_if_blocked(task)
+            await self._pc_decline_upsells(task)
+            # Mini-cart drawer: GO TO CART & CHECKOUT -> /cart.
+            if "cart" not in self.session.page.url.lower():
+                went = await self.session.click_by_names(
+                    pc.GO_TO_CART_NAMES, timeout_ms=3_000)
+                if went:
+                    self.db.log_event(
+                        task["id"], None,
+                        "P.C. Richard mini-cart: went to cart")
+                    await asyncio.sleep(2)
+                else:
+                    cart_url = (
+                        urljoin(product["url"],
+                                "pcrichard-cart.html")
+                        if product["url"].startswith("file:")
+                        else pc.CART_URL)
+                    await self.session.goto(cart_url)
+                    await asyncio.sleep(2)
+            await self._pc_fail_if_blocked(task)
+            await self._pc_decline_upsells(task)
+            text = await self.session.page_text()
+            qty_match = re.search(
+                r"(?:qty|quantity)[:\s]*(\d+)", text, re.I)
+            if not qty_match:
+                qty_match = re.search(
+                    r"shopping cart \((\d+) item", text, re.I)
+            snapshot = CartSnapshot(
+                sku=pc.parse_model(text, self.session.page.url)
+                or model or None,
+                quantity=(int(qty_match.group(1)) if qty_match
+                          else quantity),
+                total=parse_price(text),
+            )
+            self.db.log_event(
+                task["id"], None,
+                f"P.C. Richard cart model={snapshot.sku} "
+                f"qty={snapshot.quantity} total={snapshot.total}")
+            if any(m in text.lower()
+                   for m in pc.CART_EMPTY_MARKERS):
+                self.db.log_event(
+                    task["id"], None,
+                    f"P.C. Richard cart empty after add "
+                    f"(cycle {cycle + 1}/2); retrying")
+                if cycle < 1:
+                    await self._pc_goto_product(task, product)
+                    continue
+                return snapshot
+            if snapshot.quantity != quantity:
+                # Cart steppers may be disabled: a human fixes
+                # quantity, the bot never pays for the wrong qty.
+                raise NeedsManual(
+                    f"P.C. Richard cart quantity "
+                    f"{snapshot.quantity} != requested "
+                    f"{quantity} (cart steppers may be "
+                    "disabled); human needed")
+            return snapshot
+        return snapshot
+
+    async def _pc_select_cart_fulfillment(
+            self, task: dict, details: dict | None) -> None:
+        """On the cart page: set ZIP, then In-Store Pickup or
+        Parcel Delivery radio; named store via More Locations."""
+        assert self.session is not None
+        fulfillment = task.get("fulfillment") or "delivery"
+        zip_code = task.get("pickup_zip") or (
+            (details or {}).get("zip"))
+        if zip_code:
+            await self._pc_set_zip(task, zip_code)
+        names = pc.fulfillment_names(fulfillment)
+        clicked = await self.session.click_label_patterns(names)
+        if not clicked:
+            clicked = await self.session.click_by_names(names)
+        text = await self.session.page_text()
+        if clicked:
+            await asyncio.sleep(1.5)
+            self.db.log_event(
+                task["id"], None,
+                f"P.C. Richard cart fulfillment selected: "
+                f"{fulfillment}")
+        elif pc.fulfillment_available(text, fulfillment):
+            self.db.log_event(
+                task["id"], None,
+                f"P.C. Richard {fulfillment} shown in cart but "
+                "no clickable radio matched; assuming the "
+                "pre-checked option")
+        else:
+            raise NeedsManual(
+                f"P.C. Richard {fulfillment} option not found "
+                "in cart after ZIP set; human needed")
+        if fulfillment != "pickup":
+            return
+        store = task.get("pickup_store")
+        if not store:
+            pickup_line = next(
+                (ln.strip() for ln in text.splitlines()
+                 if "pickup at" in ln.lower()), "")
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard pickup store: page default"
+                + (f" ({pickup_line})" if pickup_line else ""))
+            return
+        if store.lower() in text.lower():
+            self.db.log_event(
+                task["id"], None,
+                f"P.C. Richard pickup store already shown: "
+                f"{store}")
+            return
+        # More Locations -> Select Pickup Location modal.
+        opened = await self.session.click_by_names(
+            pc.MORE_LOCATIONS_NAMES, timeout_ms=3_000)
+        if not opened:
+            opened = await self.session.click_label_patterns(
+                pc.MORE_LOCATIONS_NAMES, timeout_ms=3_000)
+        if not opened:
+            raise NeedsManual(
+                f"P.C. Richard: More Locations not found; "
+                f"cannot choose store {store}")
+        await asyncio.sleep(1.5)
+        if zip_code:
+            await self.session.fill_first(
+                ["input[placeholder*='Enter ZIP Code' i]"],
+                str(zip_code))
+            await self.session.click_by_names(
+                pc.STORE_SEARCH_NAMES_LIVE, timeout_ms=3_000)
+            await asyncio.sleep(2)
+        picked = await self.session.click_label_patterns(
+            [re.escape(store).replace(r"\ ", r"\s+")])
+        if not picked:
+            raise NeedsManual(
+                f"P.C. Richard pickup store {store} not found "
+                f"near ZIP {zip_code}; human needed")
+        await self.session.click_by_names(
+            pc.ZIP_UPDATE_NAMES, timeout_ms=3_000)
+        await asyncio.sleep(1.5)
+        self.db.log_event(
+            task["id"], None,
+            f"P.C. Richard pickup store selected: {store}")
+
+    async def _pc_fill_fields(self, task: dict, details: dict,
+                              fields: list[str]) -> list[str]:
+        return await self._fill_guest_fields(
+            task, details, fields,
+            labels_map=pc.FIELD_LABELS, css_map=pc.FIELD_CSS)
+
+    async def _pc_delivery_address(self, task: dict,
+                                   details: dict) -> None:
+        """stage=shipping Delivery Address -> CONTINUE TO
+        DELIVERY METHOD -> address verification modal -> delivery
+        method -> CONTINUE TO PAYMENT."""
+        assert self.session is not None
+        fields = ["first_name", "last_name", "address_line1",
+                  "address_line2", "phone", "city", "state",
+                  "zip"]
+        if not details.get("address_line1"):
+            # Account mode without a dashboard address: the
+            # account's saved address should be prefilled; only
+            # advance. A disabled CONTINUE below parks manual.
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard delivery address assumed saved "
+                "on the account")
+            missing = []
+        else:
+            missing = await self._pc_fill_fields(
+                task, details, fields)
+        # Address 1 autocomplete can overwrite City/State:
+        # re-fill those three after everything else.
+        await self._pc_fill_fields(
+            task, details, ["city", "state", "zip"])
+        required = [m for m in missing
+                    if not m.startswith("address_line2")]
+        page_now = (await self.session.page_text()).lower()
+        blocking = [
+            m for m in required
+            if any(label.lower() in page_now
+                   for label in pc.FIELD_LABELS.get(
+                       m.split(" ")[0], []))]
+        if blocking:
+            raise NeedsManual(
+                "P.C. Richard delivery address fields not "
+                "filled: " + ", ".join(blocking)
+                + " (State list may only offer the local "
+                  "delivery area)")
+        clicked = await self.session.click_by_names(
+            pc.CONTINUE_TO_DELIVERY_NAMES, timeout_ms=5_000)
+        if not clicked:
+            # Already past shipping (saved address / resumed
+            # stage): delivery-method or payment wording decides.
+            text = (await self.session.page_text()).lower()
+            if "delivery method" in text or "payment" in text:
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard already past delivery address")
+            else:
+                raise NeedsManual(
+                    "P.C. Richard CONTINUE TO DELIVERY METHOD "
+                    "button not found or disabled (address "
+                    "incomplete? phone must be a valid "
+                    "non-toll-free number)")
+        await asyncio.sleep(2.5)
+        await self._pc_fail_if_blocked(task)
+        await self._pc_address_verification(task, details)
+        text = (await self.session.page_text()).lower()
+        if "invalid" in text and "phone" in text:
+            raise NeedsManual(
+                "P.C. Richard rejected the phone number "
+                "(strict validation: 555/toll-free numbers "
+                "fail); a real buyer phone is required")
+        # Delivery Method: cheapest/free by default; express
+        # only when the request asked for it.
+        speed = task.get("shipping_speed") or "standard"
+        patterns = (pc.DELIVERY_METHOD_EXPRESS
+                    if speed == "express"
+                    else pc.DELIVERY_METHOD_STANDARD)
+        picked = await self.session.click_label_patterns(
+            patterns, timeout_ms=3_000)
+        self.db.log_event(
+            task["id"], None,
+            f"P.C. Richard delivery method speed={speed} "
+            f"selected={picked}")
+        clicked = await self.session.click_by_names(
+            pc.CONTINUE_TO_PAYMENT_NAMES, timeout_ms=5_000)
+        if not clicked:
+            text = (await self.session.page_text()).lower()
+            if "select payment method" not in text \
+                    and "card number" not in text:
+                raise NeedsManual(
+                    "P.C. Richard CONTINUE TO PAYMENT button "
+                    "not found after delivery method")
+        await asyncio.sleep(2)
+        await self._pc_fail_if_blocked(task)
+
+    async def _pc_address_verification(self, task: dict,
+                                       details: dict) -> None:
+        """Address verification modal. Unverifiable (only EDIT
+        ADDRESS, no override) -> NEEDS_MANUAL. Near-match ->
+        'Use Address as Entered' only on exact buyer match;
+        never silently accept the suggested address."""
+        assert self.session is not None
+        text = await self.session.page_text()
+        lowered = text.lower()
+        if not any(m in lowered
+                   for m in pc.ADDRESS_VERIFY_MARKERS):
+            return
+        if "use address as entered" not in lowered:
+            raise NeedsManual(
+                "P.C. Richard could not verify the delivery "
+                "address and offers no use-as-entered override "
+                "(only EDIT ADDRESS); human needed — check the "
+                "buyer address")
+        entered = str(details.get("address_line1") or "").lower()
+        zip_code = str(details.get("zip") or "")
+        if entered and entered in lowered \
+                and (not zip_code or zip_code in text):
+            picked = await self.session.click_label_patterns(
+                pc.USE_AS_ENTERED_NAMES)
+            if picked:
+                await self.session.click_by_names(
+                    pc.CONTINUE_NAMES, timeout_ms=3_000)
+                await asyncio.sleep(2)
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard address verification: kept "
+                    "address as entered (exact match)")
+                return
+        raise NeedsManual(
+            "P.C. Richard suggests a different delivery "
+            "address; not changing the buyer address without "
+            "a human — tab left open")
+
+    async def _pc_checkout(self, task: dict) -> None:
+        assert self.session is not None
+        guest = is_guest_task(task)
+        details = {}
+        if guest or task.get("guest_details_enc"):
+            details = self._guest_details(task)
+        # Cart stage: ZIP + pickup/delivery radios live here.
+        await self._pc_select_cart_fulfillment(task, details)
+        clicked = await self.session.click_by_names(
+            pc.CHECKOUT_NAMES)
+        if not clicked:
+            clicked = await self.session.click_css(
+                pc.CHECKOUT_CSS)
+        if not clicked:
+            raise NeedsManual(
+                "P.C. Richard SECURE CHECKOUT button not found")
+        await asyncio.sleep(2.5)
+        await self._pc_fail_if_blocked(task)
+        await self._pc_dismiss_popups(task)
+        text = await self.session.page_text()
+        if guest:
+            # /checkoutlogin guest section: own Email Address *
+            # (LAST email field) + CONTINUE AS GUEST.
+            if not details.get("email"):
+                raise NeedsManual(
+                    "P.C. Richard guest checkout requires an "
+                    "email address")
+            filled = False
+            for label in pc.EMAIL_LABELS:
+                filled = await self.session.fill_by_label(
+                    label, str(details["email"]), exact=True,
+                    last=True)
+                if filled:
+                    break
+            if not filled:
+                raise NeedsManual(
+                    "P.C. Richard guest email field not found "
+                    "on checkoutlogin")
+            entered = await self.session.click_by_names(
+                [r"^continue as guest$"])
+            if not entered:
+                raise NeedsManual(
+                    "P.C. Richard CONTINUE AS GUEST button "
+                    "not found")
+            await asyncio.sleep(2.5)
+            await self._pc_fail_if_blocked(task)
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard guest checkout entered")
+        else:
+            # Returning form: Email Address * + Password * +
+            # SIGN IN (first email field).
+            if "password" in \
+                    (await self.session.page_text()).lower():
+                await self._pc_fill_email_password(task)
+                await asyncio.sleep(2)
+                text = (await self.session.page_text()).lower()
+                if "checkout" not in text \
+                        and "delivery" not in text \
+                        and "payment" not in text:
+                    product = self._product(task)
+                    if product["url"].startswith("http"):
+                        await self.session.goto(
+                            pc.CHECKOUT_URL)
+                        await asyncio.sleep(2)
+        fulfillment = task.get("fulfillment") or "delivery"
+        if fulfillment == "delivery":
+            if guest:
+                await self._pc_delivery_address(task, details)
+            else:
+                address = self._address(task)
+                if address is not None:
+                    name = (address.name or "").split()
+                    await self._pc_delivery_address(task, {
+                        "first_name": name[0] if name else "",
+                        "last_name": " ".join(name[1:]),
+                        "phone": address.phone,
+                        "address_line1": address.line1,
+                        "address_line2": address.line2,
+                        "city": address.city,
+                        "state": address.state,
+                        "zip": address.zip})
+                else:
+                    self.db.log_event(
+                        task["id"], None,
+                        "P.C. Richard account delivery: no "
+                        "address in dashboard; using the "
+                        "address saved on the account")
+                    await self._pc_delivery_address(task, {})
+        else:
+            # Pickup: stage=deliveryMethods directly, store
+            # shown, CONTINUE TO PAYMENT. No pickup-person
+            # fields before payment (live-captured).
+            text = await self.session.page_text()
+            if "in-store pickup" not in text.lower():
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard pickup stage text not seen; "
+                    "continuing to payment check")
+            clicked = await self.session.click_by_names(
+                pc.CONTINUE_TO_PAYMENT_NAMES, timeout_ms=5_000)
+            if not clicked:
+                text = (await self.session.page_text()).lower()
+                if "select payment method" not in text \
+                        and "card number" not in text:
+                    raise NeedsManual(
+                        "P.C. Richard CONTINUE TO PAYMENT "
+                        "button not found on pickup stage")
+            await asyncio.sleep(2)
+            await self._pc_fail_if_blocked(task)
+        await self._pc_payment_stage(task, details)
+
+    async def _pc_fill_card_field(self, field: str,
+                                  value) -> bool:
+        """Card field on the main page first, then frames
+        (iframe use is not conclusively ruled out)."""
+        assert self.session is not None and self.session.page
+        if await self._fill_field(field, value,
+                                  pc.FIELD_LABELS,
+                                  pc.FIELD_CSS):
+            return True
+        page = self.session.page
+        for frame in page.frames:
+            if frame is page.main_frame:
+                continue
+            for label in pc.FIELD_LABELS.get(field, []):
+                try:
+                    loc = frame.get_by_label(label, exact=True).first
+                    if await loc.count() \
+                            and await loc.is_visible():
+                        await loc.fill(str(value))
+                        return True
+                except Exception:
+                    continue
+            for selector in pc.FIELD_CSS.get(field, []):
+                try:
+                    loc = frame.locator(selector).first
+                    if await loc.count() \
+                            and await loc.is_visible():
+                        await loc.fill(str(value))
+                        return True
+                except Exception:
+                    continue
+        return False
+
+    async def _pc_ensure_billing_same(self, task: dict) -> bool:
+        """Billing-same checkbox is pre-checked on delivery:
+        only click when it is actually unchecked."""
+        assert self.session is not None and self.session.page
+        try:
+            state = await self.session.page.evaluate(
+                """() => {
+                  const labels = [...document.querySelectorAll(
+                    'label')];
+                  for (const label of labels) {
+                    if (!/billing address is the same/i.test(
+                        label.innerText || '')) continue;
+                    const box = label.querySelector(
+                      'input[type=checkbox]')
+                      || document.getElementById(
+                        label.htmlFor || '');
+                    if (box) return box.checked;
+                  }
+                  return null;
+                }""")
+        except Exception:
+            state = None
+        if state is True:
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard billing = shipping already "
+                "checked")
+            return True
+        if state is False:
+            clicked = await self.session.click_label_patterns(
+                pc.SAME_AS_SHIPPING_NAMES, timeout_ms=2_000)
+            if clicked:
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard billing = shipping checked")
+            return clicked
+        return False
+
+    async def _pc_payment_stage(self, task: dict,
+                                details: dict) -> None:
+        """stage=payment: select Credit Card, dry-run stops
+        before card entry/CONTINUE; live fills card (guest),
+        saved-card CVV (account), or dashboard card fallback,
+        then clicks payment CONTINUE to reveal Place Order."""
+        assert self.session is not None
+        text = await self.session.page_text()
+        if "select payment method" in text.lower() \
+                or "credit card" in text.lower():
+            picked = await self.session.click_label_patterns(
+                pc.PAYMENT_CARD_NAMES, timeout_ms=3_000)
+            self.db.log_event(
+                task["id"], None,
+                f"P.C. Richard payment method Credit Card "
+                f"selected={picked}")
+            await asyncio.sleep(1.5)
+        if task["dry_run"]:
+            self.db.log_event(
+                task["id"], None,
+                "P.C. Richard checkout walked to payment "
+                "(dry-run: card not entered, payment CONTINUE "
+                "not clicked)")
+            return
+        guest = is_guest_task(task)
+        if guest:
+            await self._pc_fill_full_card(task, details)
+        else:
+            account = self._account(task)
+            cvv = None
+            if account.get("card_cvv_enc") and self.box:
+                cvv = self.box.decrypt(account["card_cvv_enc"])
+            text = (await self.session.page_text()).lower()
+            saved_shown = any(m in text
+                              for m in pc.SAVED_CARD_MARKERS)
+            filled = False
+            if cvv and saved_shown:
+                filled = await self._pc_fill_card_field(
+                    "card_cvv", cvv)
+            if filled:
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard saved-card CVV filled from "
+                    "dashboard")
+            elif details.get("card_number"):
+                # Saved card not found: fall back to card
+                # details supplied with the request.
+                self.db.log_event(
+                    task["id"], None,
+                    "P.C. Richard saved card not found; using "
+                    "card details supplied with the request")
+                await self._pc_fill_full_card(task, details)
+            else:
+                raise NeedsManual(
+                    "P.C. Richard saved card not found at "
+                    "payment and no card details supplied with "
+                    "the request; human needed (saved payment "
+                    "methods are unverified)")
+        # Payment CONTINUE reveals the Place Order section.
+        clicked = await self.session.click_by_names(
+            pc.CONTINUE_NAMES, timeout_ms=5_000)
+        if not clicked:
+            raise NeedsManual(
+                "P.C. Richard payment CONTINUE button not "
+                "found or disabled (card incomplete?)")
+        await asyncio.sleep(2.5)
+        await self._pc_fail_if_blocked(task)
+        self.db.log_event(
+            task["id"], None,
+            "P.C. Richard payment CONTINUE clicked; "
+            "Place Order section should be open")
+
+    async def _pc_fill_full_card(self, task: dict,
+                                 details: dict) -> None:
+        # Name on Card is required live; default to buyer name.
+        if not details.get("card_name"):
+            details = {**details, "card_name": " ".join(
+                str(details.get(k) or "") for k in
+                ("first_name", "last_name")).strip()}
+        missing = []
+        for field in ("card_number", "card_expiry", "card_cvv",
+                      "card_name"):
+            value = details.get(field)
+            if not value:
+                if field != "card_name":
+                    missing.append(field + " (not supplied)")
+                continue
+            if not await self._pc_fill_card_field(field, value):
+                missing.append(field)
+        if "card_expiry" in missing and \
+                await self._pc_fill_expiry_selects(details):
+            missing.remove("card_expiry")
+        if missing:
+            raise NeedsManual(
+                "P.C. Richard card fields not filled: "
+                + ", ".join(missing))
+        if not await self._pc_ensure_billing_same(task):
+            if "billing address" in \
+                    (await self.session.page_text()).lower():
+                await self._fill_billing_address(
+                    task, details, labels_map=pc.FIELD_LABELS,
+                    css_map=pc.FIELD_CSS)
+        self.db.log_event(
+            task["id"], None,
+            "P.C. Richard card entered (live, not logged)")
+
+    async def _pc_fill_expiry_selects(self, details: dict) -> bool:
+        """Split month/year expiry selects, if that is what the
+        page renders instead of one MM / YY textbox."""
+        assert self.session is not None
+        expiry = str(details.get("card_expiry") or "")
+        match = re.match(r"\s*(\d{1,2})\s*/\s*(\d{2,4})\s*$",
+                         expiry)
+        if not match:
+            return False
+        month, year = match.group(1).zfill(2), match.group(2)
+        if len(year) == 2:
+            year = "20" + year
+        month_ok = await self.session.select_first(
+            pc.EXPIRY_MONTH_CSS, month)
+        year_ok = await self.session.select_first(
+            pc.EXPIRY_YEAR_CSS, year)
+        return bool(month_ok and year_ok)
+
+    async def _pc_place_order(self, task: dict,
+                              mode: str) -> str:
+        """Click the final Place Order button (exact text
+        unverified: PLACE ORDER / Place Order / SUBMIT ORDER
+        patterns only) after re-checking max_price, then poll
+        for confirmation or a decline reason."""
+        assert self.session is not None
+        product = self._product(task)
+        total = parse_price(await self.session.page_text())
+        max_price = product.get("max_price")
+        if max_price is not None:
+            if total is None:
+                raise GuardrailStop(
+                    "P.C. Richard checkout total unreadable; "
+                    "refusing to place order")
+            if total > max_price:
+                raise GuardrailStop(
+                    f"P.C. Richard checkout total {total} over "
+                    f"max price {max_price}; order not placed")
+        clicked = await self.session.click_by_names(
+            pc.PLACE_ORDER_NAMES)
+        if not clicked:
+            clicked = await self.session.click_css(
+                pc.PLACE_ORDER_CSS)
+        if not clicked:
+            raise NeedsManual(
+                "P.C. Richard Place Order button not found "
+                "(exact text unverified); tab left open at "
+                "the final step for a human")
+        self.db.log_event(
+            task["id"], None,
+            f"P.C. Richard Place Order clicked ({mode})")
+        for _ in range(6):
+            await asyncio.sleep(2)
+            await self._pc_fail_if_blocked(task)
+            text = await self.session.page_text()
+            order_number = parse_order_number(text)
+            lowered = text.lower()
+            if order_number or any(
+                    m in lowered for m in pc.CONFIRMATION_MARKERS):
+                return order_number or "confirmed-no-number"
+            for marker in pc.DECLINE_MARKERS:
+                if marker in lowered:
+                    line = next(
+                        (ln.strip() for ln in text.splitlines()
+                         if marker in ln.lower()), marker)
+                    raise NeedsManual(
+                        "P.C. Richard payment not accepted "
+                        "after Place Order: " + line[:200])
+        raise NeedsManual(
+            "P.C. Richard order confirmation not seen after "
+            "Place Order; check the account before retrying "
+            "(duplicate-order risk)")
 
     # -- orchestration --------------------------------------------------
     async def run(self, task_id: int) -> TaskState:

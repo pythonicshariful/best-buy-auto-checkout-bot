@@ -1,0 +1,24 @@
+<!doctype html><html><head><title>Your Shopping Cart</title></head><body>
+<h1>Your Shopping Cart (1 Item)</h1>
+<p>Fixture Television 55 inch — Model # TESTMODEL1 — Qty 1</p>
+<a href="#">Remove</a>
+<p>Protection plan <a href="#">Learn More</a></p>
+<p>Delivery to 14201 <button onclick="document.getElementById('loc').style.display='block'">CHANGE</button></p>
+<div id="loc" style="display:none">
+  <h2>Change your location</h2>
+  <input placeholder="Enter ZIP Code">
+  <button onclick="document.getElementById('loc').style.display='none'">UPDATE</button>
+</div>
+<label><input type="radio" name="fulfillment" id="pickup-radio" checked> In-Store Pickup</label>
+<p>Pickup at Fixture Store — Estimated Pickup Today — FREE
+<button>More Locations</button></p>
+<label><input type="radio" name="fulfillment" id="delivery-radio"> Parcel Delivery</label>
+<p>ship within 2-3 business days — FREE</p>
+<h2>Order Summary</h2>
+<label>Enter Promo Code <input></label><button>APPLY</button>
+<p>Order Total: $49.99</p>
+<button onclick="sessionStorage.setItem('pcr-fulfillment',
+  document.getElementById('pickup-radio').checked ? 'pickup' : 'delivery');
+  location.href='pcrichard-signin.html'">SECURE CHECKOUT</button>
+<button>PayPal Express Checkout</button>
+</body></html>

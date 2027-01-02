@@ -1,0 +1,25 @@
+<!doctype html><html><head><title>Checkout</title></head><body>
+<h1>Checkout</h1><p>Delivery / Payment / Place Order</p>
+<section id="stage-methods">
+<h2>In-Store Pickup (1 Item)</h2>
+<p>Fixture Store — 1 Main Street, Buffalo, NY — FREE</p>
+<button>More Locations</button>
+<button onclick="document.getElementById('stage-methods').style.display='none';
+  document.getElementById('stage-payment').style.display='block'">CONTINUE TO PAYMENT</button>
+</section>
+<section id="stage-payment" style="display:none">
+<h2>Select Payment Method</h2>
+<label><input type="radio" name="pay" onclick="document.getElementById('card-fields').style.display='block'"> Credit Card</label>
+<label><input type="radio" name="pay"> PayPal</label>
+<label><input type="radio" name="pay"> Affirm</label>
+<div id="card-fields" style="display:none">
+<p>Saved card ending in 1111</p>
+<label>Security Code * <input autocomplete="cc-csc"></label>
+<button onclick="document.getElementById('stage-place').style.display='block'">CONTINUE</button>
+</div>
+</section>
+<section id="stage-place" style="display:none">
+<h2>Place Order</h2><p>Order Total: $49.99</p>
+<button onclick="location.href='pcrichard-confirmation.html'">PLACE ORDER</button>
+</section>
+</body></html>

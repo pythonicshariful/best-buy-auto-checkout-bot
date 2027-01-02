@@ -124,7 +124,9 @@ async function refresh() {
       card("Running", stats.running_tasks) + card("Orders", stats.orders);
 
     document.getElementById("accounts").innerHTML = accounts.length
-      ? accounts.map(a => `<tr><td>${a.id}</td><td>${esc(a.email)}</td>` +
+      ? accounts.map(a => `<tr><td>${a.id}</td>` +
+          `<td>${a.site === "pcrichard" ? "P.C. Richard" : "Best Buy"}</td>` +
+          `<td>${esc(a.email)}</td>` +
           `<td>${esc(a.group_name)}</td><td>${esc(a.status)}</td>` +
           `<td>${esc(a.session_status)}</td>` +
           `<td>${a.has_password ? "password ✓" : "no password"} / ` +
@@ -134,26 +136,29 @@ async function refresh() {
           `<button type="button" data-edit-account="${a.id}" ` +
           `data-email="${esc(a.email)}" title="Edit account">✎ Edit</button> ` +
           `${deleteBtn("accounts", a.id, `account ${a.email}`)}</td></tr>`).join("")
-      : `<tr><td colspan="6">No accounts yet</td></tr>`;
+      : `<tr><td colspan="8">No accounts yet</td></tr>`;
 
     document.getElementById("products").innerHTML = products.length
       ? products.map(p => `<tr><td>${p.id}</td>` +
+          `<td>${p.site === "pcrichard" ? "P.C. Richard" : "Best Buy"}</td>` +
           `<td><a href="${esc(p.url)}" target="_blank" rel="noreferrer">` +
           `${esc(p.title || p.url)}</a></td><td>${esc(p.sku || "—")}</td>` +
           `<td>${p.max_price ?? "—"}</td><td>${p.quantity}</td>` +
           `<td>${deleteBtn("products", p.id, `product ${p.title || p.url}`)}</td></tr>`).join("")
-      : `<tr><td colspan="6">No products yet</td></tr>`;
+      : `<tr><td colspan="7">No products yet</td></tr>`;
 
     fillSelect("task-product", products,
-               p => `#${p.id} ${p.title || p.url}`);
+               p => `#${p.id} [${p.site === "pcrichard" ? "P.C. Richard" : "Best Buy"}] ${p.title || p.url}`);
     fillSelect("batch-product", products,
-               p => `#${p.id} ${p.title || p.url}`);
+               p => `#${p.id} [${p.site === "pcrichard" ? "P.C. Richard" : "Best Buy"}] ${p.title || p.url}`);
     fillSelect("task-account", accounts, a => `#${a.id} ${a.email}`);
     fillSelect("session-account", accounts, a => `#${a.id} ${a.email}`);
     fillBatchGroups(accounts);
 
     document.getElementById("tasks").innerHTML = tasks.length
-      ? tasks.map(t => `<tr><td>${t.id}</td><td>${t.product_id}</td>` +
+      ? tasks.map(t => `<tr><td>${t.id}</td>` +
+          `<td>${t.site === "pcrichard" ? "P.C. Richard" : "Best Buy"}</td>` +
+          `<td>${t.product_id}</td>` +
           `<td>${t.account_id}</td><td>${esc(t.state)}</td>` +
           `<td>${t.dry_run ? "yes" : "no"}</td>` +
           `<td>${esc(t.created_at)}</td>` +
@@ -166,7 +171,7 @@ async function refresh() {
           `${deleteBtn("tasks", t.id,
               `task #${t.id} (${t.state}, product ${t.product_id}, ` +
               `account ${t.account_id})`)}</td></tr>`).join("")
-      : `<tr><td colspan="7">No tasks yet</td></tr>`;
+      : `<tr><td colspan="8">No tasks yet</td></tr>`;
     document.getElementById("events").textContent = events.length
       ? events.slice(0, 30).map(e =>
           `${e.ts}  task ${e.task_id ?? "-"}  ${e.state ?? ""}  ${e.message}`
@@ -206,6 +211,7 @@ function onSubmit(formId, msgId, handler) {
 
 onSubmit("account-form", "account-msg", async fd => {
   const body = {
+    site: fd.get("site") || "bestbuy",
     email: fd.get("email").trim(),
     group_name: fd.get("group_name").trim() || "default",
   };
@@ -233,6 +239,7 @@ onSubmit("account-import-form", "account-import-msg", async fd => {
 onSubmit("product-form", "product-msg", async fd => {
   const maxPrice = fd.get("max_price");
   const res = await postJSON("/api/products", {
+    site: fd.get("site") || "bestbuy",
     url: fd.get("url").trim(),
     title: fd.get("title").trim() || null,
     sku: fd.get("sku").trim() || null,
@@ -499,6 +506,7 @@ document.getElementById("guest-test-form")
       .value.trim();
     const fulfillment =
       document.getElementById("guest-test-fulfillment").value;
+    const site = document.getElementById("guest-test-site").value;
     const btn = document.getElementById("guest-test-btn");
     const logEl = document.getElementById("guest-test-log");
     const lines = [];
@@ -508,6 +516,7 @@ document.getElementById("guest-test-form")
       logEl.scrollTop = logEl.scrollHeight;
     };
     const body = {
+      site,
       quantity: 1,
       fulfillment,
       checkout_mode: "guest",
@@ -532,14 +541,22 @@ document.getElementById("guest-test-form")
     };
     if (/^https?:\/\//i.test(product)) {
       body.product_url = product;
-    } else if (/^\d+$/.test(product)) {
+    } else if (site === "bestbuy" && /^\d+$/.test(product)) {
+      body.sku = product;
+    } else if (site === "pcrichard" &&
+               /^[A-Za-z0-9][A-Za-z0-9._/-]{1,63}$/.test(product)) {
       body.sku = product;
     } else {
       setMsg("guest-test-msg",
-             "Enter a product link or SKU number (e.g. 1498843).", false);
+             site === "pcrichard"
+               ? "Enter a P.C. Richard product link or model number (e.g. HADSKABAH)."
+               : "Enter a product link or SKU number (e.g. 1498843).",
+             false);
       return;
     }
-    if (fulfillment === "pickup") body.pickup_zip = "14201";
+    if (fulfillment === "pickup") {
+      body.pickup_zip = site === "pcrichard" ? "10001" : "14201";
+    }
 
     guestTestRunning = true;
     btn.disabled = true;
@@ -616,6 +633,20 @@ document.getElementById("guest-test-form")
       guestTestRunning = false;
       btn.disabled = false;
       btn.textContent = "Run guest dry-run test";
+    }
+  });
+
+document.getElementById("guest-test-site")
+  .addEventListener("change", ev => {
+    const input = document.getElementById("guest-test-product");
+    if (ev.target.value === "pcrichard") {
+      input.placeholder =
+        "HADSKABAH or https://www.pcrichard.com/...";
+      if (input.value === "1498843") input.value = "";
+    } else {
+      input.placeholder =
+        "1498843 or https://www.bestbuy.com/...";
+      if (!input.value) input.value = "1498843";
     }
   });
 

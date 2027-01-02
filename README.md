@@ -1,19 +1,23 @@
-# Best Buy Auto-Checkout Bot
+# Auto-Checkout Bot — Best Buy & P.C. Richard & Son
 
-This bot buys a product from Best Buy for you, automatically.
+This bot buys a product for you, automatically, from **Best Buy**
+or **P.C. Richard & Son** (pcrichard.com).
 
-Your website (or you, from the dashboard) gives it a Best Buy
-product link or SKU number. The bot opens Best Buy in Chrome,
-adds the item to the cart, goes through checkout, and places the
-order — for **store pickup** or **home delivery**.
+Your website (or you, from the dashboard) gives it a product link
+— or a Best Buy SKU number, or a P.C. Richard model number. The
+bot opens the store in Chrome, adds the item to the cart, goes
+through checkout, and places the order — for **store pickup** or
+**home delivery**. Best Buy is the default store; add
+`"site": "pcrichard"` to a request (or pick P.C. Richard in the
+dashboard) for the other store.
 
 It can check out in two ways:
 
-- **Guest checkout** — no Best Buy account needed. You provide the
+- **Guest checkout** — no store account needed. You provide the
   buyer's name, address, and card details with each request.
-- **Account checkout** — the bot signs in to a Best Buy account
-  saved in the dashboard and pays with the **card already saved on
-  that account** (you enter the card's CVV code in the dashboard).
+- **Account checkout** — the bot signs in to an account saved in
+  the dashboard and pays with the **card already saved on that
+  account** (you enter the card's CVV code in the dashboard).
 
 It does **not** watch stock. A checkout starts when you ask for one.
 
@@ -100,7 +104,8 @@ needed and runs the test automatically.
   whole window and send it for support.
 
 You can also test from the dashboard: at the top there is a
-**Run guest dry-run test** button. Type a product link or SKU,
+**Run guest dry-run test** button. Choose the **store** (Best Buy
+or P.C. Richard & Son), type a product link, SKU or model number,
 choose **Pickup** or **Delivery**, and click the button. A Chrome
 window will open and you can watch the bot work. Please do not
 click inside that Chrome window while it is working.
@@ -121,9 +126,12 @@ Open `http://127.0.0.1:8765/` in your browser while `run.bat`
 is running.
 
 - **Guest test** (top): run a dry-run or live test checkout.
-- **Accounts**: add a Best Buy account (email + password + the
-  CVV of its saved card). Use **Test login** to check the bot can
-  sign in. Account passwords are stored encrypted.
+  Pick the store first — Best Buy or P.C. Richard & Son.
+- **Accounts**: add a store account (choose the store, then email
+  + password + the CVV of its saved card). Use **Test login** to
+  check the bot can sign in. Account passwords are stored
+  encrypted. An account belongs to one store; add it again under
+  the other store if you use both.
 - **Products / Tasks**: every checkout request becomes a task.
   Click a task to see its live log — each step the bot took, and
   exactly where it stopped if something went wrong.
@@ -207,7 +215,10 @@ Guest checkout example (dry-run — safe, no payment):
 Notes:
 
 - Use `"product_url"` instead of `"sku"` if you have the full
-  Best Buy link. Either one works.
+  product link. Either one works.
+- `"site"` chooses the store: `"bestbuy"` (default — old requests
+  without it keep working) or `"pcrichard"`. The link must match
+  the store.
 - `"fulfillment"` is `"pickup"` or `"delivery"`. For delivery,
   the guest address above is the shipping address, and you may
   add `"shipping_speed": "standard"` or `"express"`.
@@ -235,6 +246,58 @@ order number when an order is confirmed.
 > not expose port 8765 to the open internet without protection.
 > Put it behind your own login/VPN/reverse proxy, and set
 > `BOT_API_TOKEN` in `.env` so API calls need that token.
+
+### P.C. Richard & Son example
+
+Same request, with `"site": "pcrichard"`. For P.C. Richard,
+`"sku"` is the product **model number** (letters and digits, for
+example `HADSKABAH`), or send the full pcrichard.com link as
+`"product_url"`:
+
+```json
+{
+  "site": "pcrichard",
+  "sku": "HADSKABAH",
+  "quantity": 1,
+  "fulfillment": "pickup",
+  "pickup_zip": "10001",
+  "checkout_mode": "guest",
+  "dry_run": true,
+  "guest": {
+    "email": "buyer@example.com",
+    "phone": "2125550100",
+    "first_name": "Test",
+    "last_name": "Buyer",
+    "address_line1": "123 Main Street",
+    "city": "New York",
+    "state": "NY",
+    "zip": "10001",
+    "card_number": "4242424242424242",
+    "card_expiry": "12/28",
+    "card_cvv": "123"
+  }
+}
+```
+
+P.C. Richard notes:
+
+- **Pickup:** send `"fulfillment": "pickup"` and `"pickup_zip"`.
+  The bot sets that ZIP in the cart, chooses In-Store Pickup, and
+  uses the store the site picks first — or send `"pickup_store"`
+  with a store name to choose a specific store.
+- **Delivery:** send `"fulfillment": "delivery"`; the guest
+  address is the shipping address. `"shipping_speed": "standard"`
+  picks the cheapest/free delivery method; `"express"` picks the
+  fastest one shown.
+- The delivery **phone number must be a real, valid number** —
+  P.C. Richard rejects 555 and toll-free numbers.
+- If P.C. Richard **cannot verify the delivery address**, the bot
+  stops and asks for a human instead of changing the address. It
+  also stops (tab left open) if the site shows a block page.
+- PayPal is not supported for P.C. Richard checkout; use a card.
+- Account checkout uses the saved card + dashboard CVV. If no
+  saved card is found at payment, the bot can use card details
+  sent in the `"guest"` block of the same request as a fallback.
 
 ---
 
@@ -337,7 +400,16 @@ window and double-click it again).
 
 ## Honest status
 
-Verified live on a real Windows PC (2026-12-27): guest pickup
+P.C. Richard: the checkout flow and page wording were captured
+live on pcrichard.com (2027-01-02, no order placed), and the bot
+walks that exact flow in tests. A **live bot run on
+pcrichard.com has not been done yet** — run the dashboard guest
+dry-run test first. Account saved-card payment and the final
+Place Order button still need their first live confirmation;
+if either is not found, the bot stops with the tab open instead
+of guessing.
+
+Best Buy, verified live on a real Windows PC (2026-12-27): guest pickup
 checkout end to end — product page, store selection, cart,
 contact info, billing, card entry, and clicking Place order —
 including with completely cleared cookies. A test card is

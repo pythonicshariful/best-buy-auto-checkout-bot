@@ -19,6 +19,8 @@ CREATE TABLE IF NOT EXISTS accounts (
     storage_state_enc TEXT,
     session_status TEXT NOT NULL DEFAULT 'unknown',
     group_name TEXT NOT NULL DEFAULT 'default',
+    -- Which store this account belongs to: bestbuy | pcrichard.
+    site TEXT NOT NULL DEFAULT 'bestbuy',
     status TEXT NOT NULL DEFAULT 'active',
     last_login_at TEXT,
     created_at TEXT NOT NULL
@@ -46,6 +48,8 @@ CREATE TABLE IF NOT EXISTS proxies (
 );
 CREATE TABLE IF NOT EXISTS products (
     id INTEGER PRIMARY KEY,
+    -- bestbuy | pcrichard; old rows default to bestbuy.
+    site TEXT NOT NULL DEFAULT 'bestbuy',
     url TEXT NOT NULL,
     sku TEXT,
     title TEXT,
@@ -59,6 +63,8 @@ CREATE TABLE IF NOT EXISTS addresses (
 );
 CREATE TABLE IF NOT EXISTS tasks (
     id INTEGER PRIMARY KEY,
+    -- bestbuy | pcrichard; old rows default to bestbuy.
+    site TEXT NOT NULL DEFAULT 'bestbuy',
     product_id INTEGER NOT NULL REFERENCES products(id),
     -- NULL for guest-checkout tasks (no Best Buy account).
     account_id INTEGER REFERENCES accounts(id),
@@ -206,6 +212,18 @@ class Database:
                 f" SELECT {col_list} FROM tasks_old")
             self.conn.execute("DROP TABLE tasks_old")
             self.conn.execute("PRAGMA foreign_keys=ON")
+        # Site selector (2027-01-02): bestbuy | pcrichard on tasks,
+        # products and accounts. Existing rows are all Best Buy, so
+        # the column default backfills them correctly. Each ALTER
+        # is guarded by PRAGMA table_info so a DB where the tables
+        # already exist without the column migrates in place.
+        for table in ("tasks", "products", "accounts"):
+            cols = {r["name"] for r in
+                    self.conn.execute(f"PRAGMA table_info({table})")}
+            if "site" not in cols:
+                self.conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN site"
+                    " TEXT NOT NULL DEFAULT 'bestbuy'")
         acct_columns = {r["name"] for r in
                         self.conn.execute("PRAGMA table_info(accounts)")}
         for column, ddl in (
@@ -226,18 +244,19 @@ class Database:
 
     # -- accounts ------------------------------------------------------
     def add_account(self, email: str, password_enc: str | None,
-                    group_name: str = "default") -> int:
+                    group_name: str = "default",
+                    site: str = "bestbuy") -> int:
         cur = self.conn.execute(
-            "INSERT INTO accounts(email, password_enc, group_name, created_at)"
-            " VALUES (?, ?, ?, ?)",
-            (email, password_enc, group_name, _now()),
+            "INSERT INTO accounts(email, password_enc, group_name, site,"
+            " created_at) VALUES (?, ?, ?, ?, ?)",
+            (email, password_enc, group_name, site or "bestbuy", _now()),
         )
         self.conn.commit()
         return int(cur.lastrowid)
 
     def list_accounts(self) -> list[dict]:
         rows = self.conn.execute(
-            "SELECT a.id, a.email, a.session_status, a.group_name,"
+            "SELECT a.id, a.email, a.session_status, a.group_name, a.site,"
             " a.status, a.last_login_at,"
             " (a.password_enc IS NOT NULL) AS has_password,"
             " EXISTS(SELECT 1 FROM email_accounts e"
@@ -440,18 +459,19 @@ class Database:
 
     # -- products & tasks ---------------------------------------------
     def add_product(self, url: str, sku: str | None, title: str | None,
-                    max_price: float | None, quantity: int = 1) -> int:
+                    max_price: float | None, quantity: int = 1,
+                    site: str = "bestbuy") -> int:
         cur = self.conn.execute(
-            "INSERT INTO products(url, sku, title, max_price, quantity)"
-            " VALUES (?, ?, ?, ?, ?)",
-            (url, sku, title, max_price, quantity),
+            "INSERT INTO products(site, url, sku, title, max_price,"
+            " quantity) VALUES (?, ?, ?, ?, ?, ?)",
+            (site or "bestbuy", url, sku, title, max_price, quantity),
         )
         self.conn.commit()
         return int(cur.lastrowid)
 
     def list_products(self) -> list[dict]:
         rows = self.conn.execute(
-            "SELECT id, url, sku, title, max_price, quantity"
+            "SELECT id, site, url, sku, title, max_price, quantity"
             " FROM products ORDER BY id"
         ).fetchall()
         return [dict(r) for r in rows]
@@ -464,16 +484,18 @@ class Database:
                     pickup_zip: str | None = None,
                     pickup_store: str | None = None,
                     guest_details_enc: str | None = None,
-                    shipping_speed: str = "standard") -> int:
+                    shipping_speed: str = "standard",
+                    site: str = "bestbuy") -> int:
         cur = self.conn.execute(
             "INSERT INTO tasks(product_id, account_id, dry_run, priority,"
             " payment_method, checkout_mode, fulfillment, pickup_zip,"
-            " pickup_store, guest_details_enc, shipping_speed,"
+            " pickup_store, guest_details_enc, shipping_speed, site,"
             " created_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (product_id, account_id, int(dry_run), priority,
              payment_method, checkout_mode, fulfillment, pickup_zip,
-             pickup_store, guest_details_enc, shipping_speed, _now()),
+             pickup_store, guest_details_enc, shipping_speed,
+             site or "bestbuy", _now()),
         )
         self.conn.commit()
         task_id = int(cur.lastrowid)

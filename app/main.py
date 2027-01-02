@@ -32,6 +32,8 @@ from .crypto import SecretBox
 from .db import Database, ReferencedError
 from .engine import MultiAccountEngine, import_accounts_csv
 from .login_test import test_login
+from .pcrichard_selectors import MODEL_PATTERN as PCR_MODEL_PATTERN
+from .pcrichard_selectors import SEARCH_URL_TEMPLATE as PCR_SEARCH_URL
 from .session_import import SessionImportError, parse_session
 from .session_vault import SessionVault
 from .proxy_manager import parse_proxy_list
@@ -81,6 +83,8 @@ class AccountIn(BaseModel):
     card_cvv: str | None = None
     password: str | None = None
     group_name: str = "default"
+    # Which store the account belongs to.
+    site: Literal["bestbuy", "pcrichard"] = "bestbuy"
 
 
 class ProxyImportIn(BaseModel):
@@ -88,6 +92,7 @@ class ProxyImportIn(BaseModel):
 
 
 class ProductIn(BaseModel):
+    site: Literal["bestbuy", "pcrichard"] = "bestbuy"
     url: str
     sku: str | None = None
     title: str | None = None
@@ -96,6 +101,9 @@ class ProductIn(BaseModel):
 
 
 class TaskIn(BaseModel):
+    # Optional: defaults to the product's site; a mismatch is
+    # rejected so a task can never run on the wrong store.
+    site: Literal["bestbuy", "pcrichard"] | None = None
     product_id: int
     account_id: int
     dry_run: bool = True
@@ -183,6 +191,9 @@ class GuestDetailsIn(BaseModel):
 
 class CheckoutIn(BaseModel):
     """Site integration entry point (POST /api/checkout)."""
+    # Which store to buy from. Best Buy is the default, so old
+    # requests without this field behave exactly as before.
+    site: Literal["bestbuy", "pcrichard"] = "bestbuy"
     product_url: str | None = None
     sku: str | None = None
     quantity: int = 1
@@ -222,7 +233,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     scheduler = TaskScheduler(concurrency=settings.concurrency)
     engine = MultiAccountEngine(db, settings=settings, box=box)
 
-    app = FastAPI(title="Best Buy Bot (local)", version=__version__)
+    app = FastAPI(title="Checkout Bot — Best Buy & P.C. Richard (local)", version=__version__)
     app.state.settings = settings
     app.state.db = db
     app.state.scheduler = scheduler
@@ -297,7 +308,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         engine.settings = new_settings
         db.set_setting("cdp_url", result["cdp_url"])
         result["message"] = (
-            "Chrome launched in attach mode. Sign in to Best Buy in "
+            "Chrome launched in attach mode. Sign in to the store in "
             "that window once, then run a dry-run task.")
         return result
 
@@ -434,7 +445,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             f"Chrome profile '{profile['name']}' launched (port "
             f"{profile['port']}"
             + (f", proxy {proxy['host']}:{proxy['port']}" if proxy else "")
-            + "). Sign in to Best Buy in that window once; "
+            + "). Sign in to the store in that window once; "
               "dry-runs will attach to it.")
         return result
 
@@ -472,7 +483,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     def add_account(body: AccountIn) -> dict:
         try:
             account_id = db.add_account(body.email, encrypt_secret(body.password),
-                                        body.group_name)
+                                        body.group_name, site=body.site)
             if body.imap_app_password:
                 db.update_account(
                     account_id,
@@ -482,7 +493,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                         body.imap_app_password))
         except Exception as exc:  # duplicate email etc.
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        return {"id": account_id, "email": body.email}
+        return {"id": account_id, "email": body.email,
+                "site": body.site}
 
     @app.get("/api/accounts", dependencies=[Depends(require_token)])
     def list_accounts() -> list[dict]:
@@ -611,8 +623,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.post("/api/products", dependencies=[Depends(require_token)])
     def add_product(body: ProductIn) -> dict:
         product_id = db.add_product(body.url, body.sku, body.title,
-                                    body.max_price, body.quantity)
-        return {"id": product_id}
+                                    body.max_price, body.quantity,
+                                    site=body.site)
+        return {"id": product_id, "site": body.site}
 
     @app.get("/api/products", dependencies=[Depends(require_token)])
     def list_products() -> list[dict]:
@@ -631,11 +644,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 detail="this account already has a successful order for "
                        "this product (duplicate-order guard)",
             )
+        product_row = db.conn.execute(
+            "SELECT site FROM products WHERE id=?",
+            (body.product_id,)).fetchone()
+        product_site = (product_row["site"] if product_row
+                        else "bestbuy") or "bestbuy"
+        if body.site is not None and body.site != product_site:
+            raise HTTPException(
+                status_code=400,
+                detail=f"site {body.site} does not match the "
+                       f"product's site {product_site}")
         task_id = db.create_task(body.product_id, body.account_id,
                                  dry_run=body.dry_run, priority=body.priority,
-                                 payment_method=body.payment_method)
+                                 payment_method=body.payment_method,
+                                 site=product_site)
         return {"id": task_id, "state": TaskState.CREATED.value,
-                "dry_run": body.dry_run}
+                "site": product_site, "dry_run": body.dry_run}
 
     @app.get("/api/tasks", dependencies=[Depends(require_token)])
     def list_tasks() -> list[dict]:
@@ -707,12 +731,33 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         if not 1 <= body.quantity <= 10:
             raise HTTPException(status_code=400,
                                 detail="quantity must be 1-10")
+        if body.site == "pcrichard" and body.payment_method == "paypal":
+            raise HTTPException(
+                status_code=400,
+                detail="PayPal is not supported for P.C. Richard "
+                       "checkout; use payment_method card")
         if body.product_url:
             url = body.product_url.strip()
-            if "bestbuy.com" not in url:
+            domain = ("pcrichard.com" if body.site == "pcrichard"
+                      else "bestbuy.com")
+            if domain not in url:
                 raise HTTPException(
                     status_code=400,
-                    detail="product_url must be a bestbuy.com link")
+                    detail=f"product_url must be a {domain} link "
+                           f"for site {body.site}")
+        elif body.site == "pcrichard":
+            # P.C. Richard identifies products by model number
+            # (letters + digits), not a numeric SKU.
+            model = str(body.sku).strip()
+            if not PCR_MODEL_PATTERN.match(model):
+                raise HTTPException(
+                    status_code=400,
+                    detail="sku must be a P.C. Richard model number "
+                           "(letters, digits, dash, dot or underscore)")
+            # Model search entry point; the worker clicks the
+            # result matching the model. Search path is pending
+            # live capture (see app/pcrichard_selectors.py).
+            url = PCR_SEARCH_URL.format(model=model)
         else:
             sku = str(body.sku).strip()
             if not sku.isdigit():
@@ -726,24 +771,47 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 status_code=400,
                 detail="max_price is required when dry_run is false")
         warnings = []
+        if body.site == "pcrichard" and body.shipping_speed == "express":
+            warnings.append(
+                "shipping_speed is a Best Buy option and is "
+                "ignored for P.C. Richard; the delivery option "
+                "shown at checkout will be used")
         if body.fulfillment == "pickup" and not (
                 body.pickup_zip or body.pickup_store):
             warnings.append(
                 "pickup without pickup_zip/pickup_store: the "
                 "store already selected on the page will be used")
         guest_enc = None
+        if body.guest is not None and body.checkout_mode == "account":
+            # Optional card fallback if the account has no saved
+            # card at payment (P.C. Richard saved cards are
+            # unverified). Same encrypted storage as guest mode.
+            if box is None:
+                raise HTTPException(
+                    status_code=400,
+                    detail="BOT_MASTER_KEY is not set; refusing to "
+                           "store card details unencrypted")
+            guest_enc = box.encrypt(
+                json.dumps(body.guest.model_dump()))
         if body.checkout_mode == "account":
             if body.account_id is None:
                 raise HTTPException(
                     status_code=400,
                     detail="account_id is required for account checkout")
             exists = db.conn.execute(
-                "SELECT 1 FROM accounts WHERE id=?",
+                "SELECT site FROM accounts WHERE id=?",
                 (body.account_id,)).fetchone()
             if not exists:
                 raise HTTPException(
                     status_code=400,
                     detail=f"account {body.account_id} not found")
+            account_site = exists["site"] or "bestbuy"
+            if account_site != body.site:
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"account {body.account_id} is a "
+                           f"{account_site} account, not {body.site}; "
+                           "add the account under the right site")
         else:
             if body.guest is None:
                 raise HTTPException(
@@ -758,7 +826,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             guest_enc = box.encrypt(
                 json.dumps(body.guest.model_dump()))
         product_id = db.add_product(url, body.sku, None,
-                                    body.max_price, body.quantity)
+                                    body.max_price, body.quantity,
+                                    site=body.site)
         task_id = db.create_task(
             product_id,
             body.account_id if body.checkout_mode == "account" else None,
@@ -768,7 +837,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             pickup_zip=body.pickup_zip,
             pickup_store=body.pickup_store,
             guest_details_enc=guest_enc,
-            shipping_speed=body.shipping_speed)
+            shipping_speed=body.shipping_speed, site=body.site)
         started = False
         if body.start:
             app.state.running_tasks.add(task_id)
@@ -782,6 +851,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             job.add_done_callback(app.state.batch_jobs.discard)
             started = True
         return {"task_id": task_id, "state": TaskState.CREATED.value,
+                "site": body.site,
                 "checkout_mode": body.checkout_mode,
                 "fulfillment": body.fulfillment,
                 "shipping_speed": body.shipping_speed,

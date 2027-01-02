@@ -1,0 +1,12 @@
+<!doctype html><html><head><title>Checkout Login</title></head><body>
+<h1>Checkout</h1>
+<h2>Returning Customers</h2>
+<label>Email Address * <input type="email"></label>
+<label>Password * <input type="password"></label>
+<button>Show Password</button>
+<button onclick="location.href='pcrichard-account-checkout.html'">SIGN IN</button>
+<h2>Checkout as a Guest</h2>
+<label>Email Address * <input type="email"></label>
+<button onclick="location.href = sessionStorage.getItem('pcr-fulfillment') === 'pickup'
+  ? 'pcrichard-pickup-checkout.html' : 'pcrichard-checkout.html'">CONTINUE AS GUEST</button>
+</body></html>
